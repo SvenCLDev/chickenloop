@@ -92,10 +92,10 @@ export default function TalentListRow({
     <img
       src={picture}
       alt={displayName}
-      className="w-14 h-14 rounded-full object-cover object-top bg-gray-100"
+      className="w-[10.5rem] h-[10.5rem] rounded-xl object-cover object-top bg-gray-100"
     />
   ) : (
-    <div className="w-14 h-14 rounded-full bg-gradient-to-br from-blue-100 to-cyan-100 flex items-center justify-center text-blue-700 font-semibold text-sm">
+    <div className="w-[10.5rem] h-[10.5rem] rounded-xl bg-gradient-to-br from-blue-100 to-cyan-100 flex items-center justify-center text-blue-700 font-semibold text-2xl">
       {getNameInitials(candidate.fullName || displayName)}
     </div>
   );
