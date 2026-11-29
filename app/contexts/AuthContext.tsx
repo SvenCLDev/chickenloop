@@ -121,7 +121,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     turnstileToken?: string | null,
     website?: string
   ) => {
-    const data = await authApi.register({ email, password, name, role, turnstileToken, website });
+    const { clearStoredAcquisition, getStoredAcquisition } = await import(
+      '@/lib/acquisitionClient'
+    );
+    const acquisition = getStoredAcquisition();
+    const data = await authApi.register({
+      email,
+      password,
+      name,
+      role,
+      turnstileToken,
+      website,
+      acquisition: acquisition
+        ? (acquisition as unknown as Record<string, unknown>)
+        : undefined,
+    });
+    clearStoredAcquisition();
     setUser(data.user);
     
     // Check if recruiter has a company (new recruiters won't have one)

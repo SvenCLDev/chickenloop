@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import connectDB from '@/lib/db';
 import type { CandidateSearchParams } from '@/lib/candidateSearchParams';
 import TalentSearchAnalytics, {
@@ -5,6 +6,7 @@ import TalentSearchAnalytics, {
   type TalentSearchAnalyticsEvent,
   type TalentSearchAnalyticsRole,
 } from '@/models/TalentSearchAnalytics';
+import User from '@/models/User';
 
 export { TALENT_SEARCH_ANALYTICS_EVENTS, type TalentSearchAnalyticsEvent };
 
@@ -89,6 +91,25 @@ export function listEventForPage(page?: number): TalentSearchAnalyticsEvent {
   return page != null && page > 1 ? 'talent_search_page' : 'talent_search';
 }
 
+/**
+ * Resolve a company ObjectId from a raw user.companyId value.
+ * Returns null when missing/invalid (companyId is optional on analytics events).
+ */
+export function resolveCompanyIdForAnalytics(
+  rawCompanyId: unknown
+): mongoose.Types.ObjectId | null {
+  if (!rawCompanyId) return null;
+  const asString = String(rawCompanyId);
+  if (!mongoose.Types.ObjectId.isValid(asString)) return null;
+  return new mongoose.Types.ObjectId(asString);
+}
+
+/**
+ * Log a talent search/view event.
+ *
+ * companyId: JWT/auth context does not carry companyId (see lib/jwt JWTPayload),
+ * so we look it up from User unless the caller passes an optional override.
+ */
 export async function logTalentSearchEvent(options: {
   event: TalentSearchAnalyticsEvent;
   recruiterId: string;
@@ -96,6 +117,8 @@ export async function logTalentSearchEvent(options: {
   filters?: CandidateSearchParams | Record<string, unknown>;
   resultCount?: number | null;
   candidateId?: string | null;
+  /** Optional when already known; otherwise looked up from User. */
+  companyId?: string | null;
 }): Promise<void> {
   try {
     const role: TalentSearchAnalyticsRole =
@@ -111,10 +134,24 @@ export async function logTalentSearchEvent(options: {
         : [];
 
     await connectDB();
+
+    let companyId: mongoose.Types.ObjectId | null = null;
+    if (options.companyId !== undefined) {
+      companyId = resolveCompanyIdForAnalytics(options.companyId);
+    } else if (mongoose.Types.ObjectId.isValid(options.recruiterId)) {
+      const recruiter = await User.findById(options.recruiterId)
+        .select('companyId')
+        .lean();
+      companyId = resolveCompanyIdForAnalytics(
+        (recruiter as { companyId?: unknown } | null)?.companyId
+      );
+    }
+
     await TalentSearchAnalytics.create({
       event: options.event,
       recruiterId: options.recruiterId,
       role,
+      companyId,
       filters: filtersSnapshot,
       activeFilterKeys,
       resultCount:

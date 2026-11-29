@@ -1,17 +1,34 @@
 import mongoose from 'mongoose';
 import connectDB from '@/lib/db';
 import TalentSearchAnalytics from '@/models/TalentSearchAnalytics';
+import TalentSavedSearch from '@/models/TalentSavedSearch';
+import TalentAlertEvent from '@/models/TalentAlertEvent';
 import User from '@/models/User';
 import { labelForFilterKey } from '@/lib/talentSearchAnalytics';
+import {
+  isAdminPeriodKey,
+  percentDelta,
+  periodKeyFromDays,
+  resolveAdminPeriod,
+  type AdminPeriodKey,
+} from '@/lib/adminPeriod';
 
+/** @deprecated Prefer AdminPeriodKey via getTalentUsageStats({ period }). */
 export type TalentUsagePeriodDays = 7 | 30 | 90;
 
 export interface TalentUsageSummary {
   uniqueRecruitersSearching: number;
+  uniqueRecruitersViewing: number;
+  uniqueProfilesViewed: number;
   totalSearches: number;
   totalSearchPages: number;
   totalProfileViews: number;
   avgSearchesPerActiveRecruiter: number;
+  /** Unique searchers who also viewed / unique searchers. */
+  searcherToViewerRate: number;
+  /**
+   * @deprecated Alias of searcherToViewerRate for older admin UI consumers.
+   */
   searchToViewRate: number;
 }
 
@@ -41,6 +58,25 @@ export interface TalentUsageTopRecruiter {
   profileViews: number;
 }
 
+export interface TalentSavedSearchStats {
+  totalSavedSearches: number;
+  recruitersWithSavedSearch: number;
+  activeSavedSearches: number;
+}
+
+/**
+ * Alert event counts from durable TalentAlertEvent status fields.
+ * "recordedAsSent" means status=sent (email send recorded), not inbox delivery.
+ */
+export interface TalentAlertStats {
+  eventsInPeriod: number;
+  recordedAsSent: number;
+  pending: number;
+  failed: number;
+  includedInDigest: number;
+  suppressed: number;
+}
+
 function startOfUtcDay(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
@@ -59,26 +95,40 @@ async function summarizePeriod(
     role: { $in: roles },
   };
 
-  const [searchStats, pageStats, viewStats, searchers, viewers] = await Promise.all([
-    TalentSearchAnalytics.countDocuments({ ...matchBase, event: 'talent_search' }),
-    TalentSearchAnalytics.countDocuments({ ...matchBase, event: 'talent_search_page' }),
-    TalentSearchAnalytics.countDocuments({ ...matchBase, event: 'talent_profile_view' }),
-    TalentSearchAnalytics.distinct('recruiterId', {
-      ...matchBase,
-      event: 'talent_search',
-    }),
-    TalentSearchAnalytics.distinct('recruiterId', {
-      ...matchBase,
-      event: 'talent_profile_view',
-    }),
-  ]);
+  const [searchStats, pageStats, viewStats, searchers, viewers, uniqueProfiles] =
+    await Promise.all([
+      TalentSearchAnalytics.countDocuments({ ...matchBase, event: 'talent_search' }),
+      TalentSearchAnalytics.countDocuments({
+        ...matchBase,
+        event: 'talent_search_page',
+      }),
+      TalentSearchAnalytics.countDocuments({
+        ...matchBase,
+        event: 'talent_profile_view',
+      }),
+      TalentSearchAnalytics.distinct('recruiterId', {
+        ...matchBase,
+        event: 'talent_search',
+      }),
+      TalentSearchAnalytics.distinct('recruiterId', {
+        ...matchBase,
+        event: 'talent_profile_view',
+      }),
+      TalentSearchAnalytics.distinct('candidateId', {
+        ...matchBase,
+        event: 'talent_profile_view',
+        candidateId: { $ne: null },
+      }),
+    ]);
 
   const uniqueRecruitersSearching = searchers.length;
-  const viewerSet = new Set(viewers.map((id) => String(id)));
-  const searchersWithView = searchers.filter((id) => viewerSet.has(String(id))).length;
+  const uniqueRecruitersViewing = viewers.length;
+  const searcherToViewerRate = computeSearcherToViewerRate(searchers, viewers);
 
   return {
     uniqueRecruitersSearching,
+    uniqueRecruitersViewing,
+    uniqueProfilesViewed: uniqueProfiles.filter(Boolean).length,
     totalSearches: searchStats,
     totalSearchPages: pageStats,
     totalProfileViews: viewStats,
@@ -86,10 +136,57 @@ async function summarizePeriod(
       uniqueRecruitersSearching > 0
         ? Math.round((searchStats / uniqueRecruitersSearching) * 10) / 10
         : 0,
-    searchToViewRate:
-      uniqueRecruitersSearching > 0
-        ? Math.round((searchersWithView / uniqueRecruitersSearching) * 1000) / 1000
-        : 0,
+    searcherToViewerRate,
+    searchToViewRate: searcherToViewerRate,
+  };
+}
+
+/**
+ * Unique searchers who also viewed / unique searchers (3 decimal places).
+ * Exported for unit tests; used by summarizePeriod.
+ */
+export function computeSearcherToViewerRate(
+  searcherIds: Array<string | { toString(): string }>,
+  viewerIds: Array<string | { toString(): string }>
+): number {
+  const uniqueRecruitersSearching = searcherIds.length;
+  if (uniqueRecruitersSearching === 0) return 0;
+  const viewerSet = new Set(viewerIds.map((id) => String(id)));
+  const searchersWithView = searcherIds.filter((id) =>
+    viewerSet.has(String(id))
+  ).length;
+  return Math.round((searchersWithView / uniqueRecruitersSearching) * 1000) / 1000;
+}
+
+/** Pure mapper for TalentAlertEvent status tallies (testable without DB). */
+export function summarizeAlertStatusCounts(counts: {
+  eventsInPeriod: number;
+  recordedAsSent: number;
+  pending: number;
+  failed: number;
+  includedInDigest: number;
+  suppressed: number;
+}): TalentAlertStats {
+  return {
+    eventsInPeriod: counts.eventsInPeriod,
+    recordedAsSent: counts.recordedAsSent,
+    pending: counts.pending,
+    failed: counts.failed,
+    includedInDigest: counts.includedInDigest,
+    suppressed: counts.suppressed,
+  };
+}
+
+/** Pure mapper for saved-search rollup counts (testable without DB). */
+export function summarizeSavedSearchCounts(counts: {
+  totalSavedSearches: number;
+  activeSavedSearches: number;
+  recruitersWithSavedSearch: number;
+}): TalentSavedSearchStats {
+  return {
+    totalSavedSearches: counts.totalSavedSearches,
+    activeSavedSearches: counts.activeSavedSearches,
+    recruitersWithSavedSearch: counts.recruitersWithSavedSearch,
   };
 }
 
@@ -114,7 +211,11 @@ async function dailySeries(
       $group: {
         _id: {
           day: {
-            $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' },
+            $dateToString: {
+              format: '%Y-%m-%d',
+              date: '$createdAt',
+              timezone: 'UTC',
+            },
           },
           event: '$event',
         },
@@ -125,7 +226,6 @@ async function dailySeries(
   ]);
 
   const byDay = new Map<string, TalentUsageDailyPoint>();
-  // Pre-fill every day in range so gaps show as zeros
   for (
     let cursor = startOfUtcDay(from);
     cursor < to;
@@ -243,7 +343,9 @@ async function topRecruiters(
           $sum: { $cond: [{ $eq: ['$event', 'talent_search'] }, 1, 0] },
         },
         profileViews: {
-          $sum: { $cond: [{ $eq: ['$event', 'talent_profile_view'] }, 1, 0] },
+          $sum: {
+            $cond: [{ $eq: ['$event', 'talent_profile_view'] }, 1, 0],
+          },
         },
       },
     },
@@ -259,7 +361,10 @@ async function topRecruiters(
   const userById = new Map(
     users.map((u) => [
       String(u._id),
-      { name: (u as { name?: string }).name || 'Unknown', email: (u as { email?: string }).email || '' },
+      {
+        name: (u as { name?: string }).name || 'Unknown',
+        email: (u as { email?: string }).email || '',
+      },
     ])
   );
 
@@ -276,46 +381,116 @@ async function topRecruiters(
   });
 }
 
-function percentDelta(current: number, previous: number): number | null {
-  if (previous === 0) return current === 0 ? 0 : null;
-  return Math.round(((current - previous) / previous) * 1000) / 10;
+async function savedSearchStats(): Promise<TalentSavedSearchStats> {
+  const [totalSavedSearches, activeSavedSearches, recruiterIds] =
+    await Promise.all([
+      TalentSavedSearch.countDocuments({}),
+      TalentSavedSearch.countDocuments({ active: true }),
+      TalentSavedSearch.distinct('recruiterId'),
+    ]);
+  return summarizeSavedSearchCounts({
+    totalSavedSearches,
+    activeSavedSearches,
+    recruitersWithSavedSearch: recruiterIds.length,
+  });
+}
+
+async function alertStats(from: Date, to: Date): Promise<TalentAlertStats> {
+  const match = { createdAt: { $gte: from, $lt: to } };
+  const [eventsInPeriod, recordedAsSent, pending, failed, includedInDigest, suppressed] =
+    await Promise.all([
+      TalentAlertEvent.countDocuments(match),
+      TalentAlertEvent.countDocuments({ ...match, status: 'sent' }),
+      TalentAlertEvent.countDocuments({ ...match, status: 'pending' }),
+      TalentAlertEvent.countDocuments({ ...match, status: 'failed' }),
+      TalentAlertEvent.countDocuments({
+        ...match,
+        status: 'included_in_digest',
+      }),
+      TalentAlertEvent.countDocuments({ ...match, status: 'suppressed' }),
+    ]);
+  return summarizeAlertStatusCounts({
+    eventsInPeriod,
+    recordedAsSent,
+    pending,
+    failed,
+    includedInDigest,
+    suppressed,
+  });
+}
+
+function resolvePeriodFromOptions(options: {
+  period?: AdminPeriodKey;
+  days?: TalentUsagePeriodDays;
+}): AdminPeriodKey {
+  if (options.period && isAdminPeriodKey(options.period)) {
+    return options.period;
+  }
+  if (options.days != null) {
+    return periodKeyFromDays(options.days) ?? 'last_30d';
+  }
+  return 'last_30d';
+}
+
+/**
+ * Rolling windows expose 7|30|90; calendar months return null
+ * (never fall back to a misleading days: 30).
+ */
+export function daysAliasForPeriodKey(
+  periodKey: AdminPeriodKey
+): TalentUsagePeriodDays | null {
+  if (periodKey === 'last_7d') return 7;
+  if (periodKey === 'last_30d') return 30;
+  if (periodKey === 'last_90d') return 90;
+  return null;
 }
 
 export async function getTalentUsageStats(options: {
-  days: TalentUsagePeriodDays;
+  period?: AdminPeriodKey;
+  /** @deprecated Prefer `period`. */
+  days?: TalentUsagePeriodDays;
   includeAdmin?: boolean;
 }) {
   await connectDB();
 
-  const days = options.days;
+  const periodKey = resolvePeriodFromOptions(options);
   const roles = options.includeAdmin ? ['recruiter', 'admin'] : ['recruiter'];
+  const window = resolveAdminPeriod(periodKey);
+  const { from: periodStart, to: periodEnd, priorFrom, priorTo } = window;
 
-  const now = new Date();
-  const periodEnd = now;
-  const periodStart = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-  const priorEnd = periodStart;
-  const priorStart = new Date(periodStart.getTime() - days * 24 * 60 * 60 * 1000);
-
-  const [summary, priorSummary, daily, filters, keywords, recruiters] =
-    await Promise.all([
-      summarizePeriod(periodStart, periodEnd, roles),
-      summarizePeriod(priorStart, priorEnd, roles),
-      dailySeries(periodStart, periodEnd, roles),
-      topFilters(periodStart, periodEnd, roles),
-      topKeywords(periodStart, periodEnd, roles),
-      topRecruiters(periodStart, periodEnd, roles),
-    ]);
+  const [
+    summary,
+    priorSummary,
+    daily,
+    filters,
+    keywords,
+    recruiters,
+    savedSearches,
+    alerts,
+    priorAlerts,
+  ] = await Promise.all([
+    summarizePeriod(periodStart, periodEnd, roles),
+    summarizePeriod(priorFrom, priorTo, roles),
+    dailySeries(periodStart, periodEnd, roles),
+    topFilters(periodStart, periodEnd, roles),
+    topKeywords(periodStart, periodEnd, roles),
+    topRecruiters(periodStart, periodEnd, roles),
+    savedSearchStats(),
+    alertStats(periodStart, periodEnd),
+    alertStats(priorFrom, priorTo),
+  ]);
 
   return {
-    days,
+    periodKey,
+    days: daysAliasForPeriodKey(periodKey),
     includeAdmin: Boolean(options.includeAdmin),
     period: {
       from: periodStart.toISOString(),
       to: periodEnd.toISOString(),
     },
     priorPeriod: {
-      from: priorStart.toISOString(),
-      to: priorEnd.toISOString(),
+      from: priorFrom.toISOString(),
+      to: priorTo.toISOString(),
     },
     summary,
     priorSummary,
@@ -323,6 +498,14 @@ export async function getTalentUsageStats(options: {
       uniqueRecruitersSearching: percentDelta(
         summary.uniqueRecruitersSearching,
         priorSummary.uniqueRecruitersSearching
+      ),
+      uniqueRecruitersViewing: percentDelta(
+        summary.uniqueRecruitersViewing,
+        priorSummary.uniqueRecruitersViewing
+      ),
+      uniqueProfilesViewed: percentDelta(
+        summary.uniqueProfilesViewed,
+        priorSummary.uniqueProfilesViewed
       ),
       totalSearches: percentDelta(summary.totalSearches, priorSummary.totalSearches),
       totalProfileViews: percentDelta(
@@ -333,14 +516,25 @@ export async function getTalentUsageStats(options: {
         summary.avgSearchesPerActiveRecruiter,
         priorSummary.avgSearchesPerActiveRecruiter
       ),
+      searcherToViewerRate: percentDelta(
+        summary.searcherToViewerRate,
+        priorSummary.searcherToViewerRate
+      ),
       searchToViewRate: percentDelta(
-        summary.searchToViewRate,
-        priorSummary.searchToViewRate
+        summary.searcherToViewerRate,
+        priorSummary.searcherToViewerRate
       ),
     },
     daily,
     topFilters: filters,
     topKeywords: keywords,
     topRecruiters: recruiters,
+    savedSearches,
+    alerts,
+    priorAlerts,
+    alertDeltas: {
+      eventsInPeriod: percentDelta(alerts.eventsInPeriod, priorAlerts.eventsInPeriod),
+      recordedAsSent: percentDelta(alerts.recordedAsSent, priorAlerts.recordedAsSent),
+    },
   };
 }

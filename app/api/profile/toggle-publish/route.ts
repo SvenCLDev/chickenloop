@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/db';
 import CV from '@/models/CV';
 import { requireRole } from '@/lib/auth';
+import { stampFirstSearchableAtOnDoc } from '@/lib/firstSearchableAt';
 
 // POST - Toggle CV published status (job seekers only)
 export async function POST(request: NextRequest) {
@@ -20,6 +21,10 @@ export async function POST(request: NextRequest) {
     // If published is false or undefined (default), set to true (show)
     const wasPublished = cv.published === true;
     cv.published = wasPublished ? false : true;
+
+    // Stamp on first searchable transition, independently of Talent Alert enqueue.
+    stampFirstSearchableAtOnDoc(cv);
+
     await cv.save();
 
     if (!wasPublished && cv.published) {

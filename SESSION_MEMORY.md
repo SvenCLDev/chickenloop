@@ -1,8 +1,8 @@
 # Session Memory - ChickenLoop Project
 
-**Last Updated:** November 23, 2026 at 02:08 PM CET
+**Last Updated:** November 29, 2026 at 09:03 PM CET
 **Last Commit By:** Tzwengali (sven.kelling@gmail.com)
-**Branch:** cursor/fix-candidate-details-header-breakpoint-3ac5
+**Branch:** 2026-Nov-KPI-features
 **Project:** ChickenLoop - Watersports Job Platform  
 **Repository:** https://github.com/chickenloop3845-commits/chickenloop
 

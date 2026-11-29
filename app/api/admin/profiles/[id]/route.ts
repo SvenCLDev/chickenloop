@@ -8,6 +8,7 @@ import { processReferenceVerificationRequestsForCvId } from '@/lib/talentNetwork
 import { applyWorkLocationFieldsToCv } from '@/lib/workLocation';
 import { applyProfileHeadlineRules } from '@/lib/talentNetwork/applyProfileHeadline';
 import { touchProfessionalProfileUpdatedAt } from '@/lib/talentNetwork/touchProfessionalProfileUpdatedAt';
+import { stampFirstSearchableAtOnDoc } from '@/lib/firstSearchableAt';
 
 // GET - Get a single CV by ID (admin only)
 export async function GET(
@@ -178,6 +179,9 @@ export async function PUT(
     }
 
     touchProfessionalProfileUpdatedAt(cv, body);
+
+    // Stamp independently of Talent Alert enqueue (set-once; no overwrite).
+    stampFirstSearchableAtOnDoc(cv);
 
     await cv.save();
 

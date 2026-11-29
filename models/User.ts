@@ -42,6 +42,20 @@ export interface IUser extends Document {
   recruiterFollowUpEmailSent?: boolean;
   lastRecruiterFollowUpEmailAt?: Date | null;
 
+  /**
+   * First-touch acquisition attribution (set once at registration; never overwrite).
+   */
+  acquisition?: {
+    sourceCategory?: string;
+    utm_source?: string;
+    utm_medium?: string;
+    utm_campaign?: string;
+    utm_term?: string;
+    utm_content?: string;
+    referrer?: string;
+    capturedAt?: Date;
+  };
+
   // 🔹 Migration metadata
   legacy?: {
     source: 'drupal7' | 'drupal';
@@ -163,6 +177,17 @@ const UserSchema: Schema = new Schema(
       default: null,
     },
 
+    acquisition: {
+      sourceCategory: { type: String },
+      utm_source: { type: String },
+      utm_medium: { type: String },
+      utm_campaign: { type: String },
+      utm_term: { type: String },
+      utm_content: { type: String },
+      referrer: { type: String },
+      capturedAt: { type: Date },
+    },
+
     // 🔹 Legacy / migration
     legacy: {
       source: {
@@ -177,6 +202,8 @@ const UserSchema: Schema = new Schema(
   },
   { timestamps: true }
 );
+
+UserSchema.index({ 'acquisition.sourceCategory': 1, createdAt: -1 });
 
 const User = (mongoose.models.User as Model<IUser>) ||
   mongoose.model<IUser>('User', UserSchema);

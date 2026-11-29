@@ -13,6 +13,7 @@ import {
   captureHeadlineInputSnapshot,
 } from '@/lib/talentNetwork/applyProfileHeadline';
 import { touchProfessionalProfileUpdatedAt } from '@/lib/talentNetwork/touchProfessionalProfileUpdatedAt';
+import { stampFirstSearchableAtOnDoc } from '@/lib/firstSearchableAt';
 
 // GET - Get current user's CV (job seekers only)
 export async function GET(request: NextRequest) {
@@ -175,6 +176,9 @@ export async function POST(request: NextRequest) {
     }
 
     touchProfessionalProfileUpdatedAt(cv, body, { force: true });
+
+    // Stamp independently of Talent Alert enqueue (set-once).
+    stampFirstSearchableAtOnDoc(cv);
 
     await cv.save();
 
@@ -350,6 +354,9 @@ export async function PUT(request: NextRequest) {
     }
 
     touchProfessionalProfileUpdatedAt(cv, body);
+
+    // Safety net: stamp if already searchable and never stamped (set-once).
+    stampFirstSearchableAtOnDoc(cv);
 
     await cv.save();
 

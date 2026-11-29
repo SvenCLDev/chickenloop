@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { applyAnalyticsConsent } from '@/lib/analyticsConsent';
+import { promoteAcquisitionOnConsent } from '@/lib/acquisitionClient';
 
 export interface CookieConsent {
   necessary: boolean;
@@ -100,6 +101,10 @@ export function CookieConsentProvider({ children }: { children: ReactNode }) {
     // Load functional cookies if consented
     if (consentData.functional) {
       // Add your functional scripts here
+    }
+
+    if (consentData.functional || consentData.analytics) {
+      promoteAcquisitionOnConsent();
     }
   };
 

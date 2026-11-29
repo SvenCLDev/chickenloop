@@ -15,6 +15,8 @@ export interface ITalentSearchAnalytics extends Document {
   event: TalentSearchAnalyticsEvent;
   recruiterId: Types.ObjectId;
   role: TalentSearchAnalyticsRole;
+  /** Recruiter's company at event time (optional; absent on historical events). */
+  companyId?: Types.ObjectId | null;
   filters?: Record<string, unknown>;
   activeFilterKeys?: string[];
   resultCount?: number | null;
@@ -42,6 +44,12 @@ const TalentSearchAnalyticsSchema: Schema = new Schema(
       required: true,
       index: true,
     },
+    companyId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Company',
+      required: false,
+      default: null,
+    },
     filters: {
       type: Schema.Types.Mixed,
     },
@@ -68,6 +76,7 @@ const TalentSearchAnalyticsSchema: Schema = new Schema(
 TalentSearchAnalyticsSchema.index({ createdAt: -1 });
 TalentSearchAnalyticsSchema.index({ event: 1, role: 1, createdAt: -1 });
 TalentSearchAnalyticsSchema.index({ recruiterId: 1, createdAt: -1 });
+TalentSearchAnalyticsSchema.index({ companyId: 1, createdAt: -1 });
 
 const TalentSearchAnalytics: Model<ITalentSearchAnalytics> =
   (mongoose.models.TalentSearchAnalytics as Model<ITalentSearchAnalytics>) ||

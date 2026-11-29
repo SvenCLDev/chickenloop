@@ -7,19 +7,30 @@ import Navbar from '@/app/components/Navbar';
 import { useAuth } from '@/app/contexts/AuthContext';
 import { adminApi } from '@/lib/api';
 
-type PeriodDays = 7 | 30 | 90;
+type PeriodKey = 'last_7d' | 'last_30d' | 'last_90d' | 'this_month' | 'previous_month';
+
+const PERIOD_OPTIONS: { key: PeriodKey; label: string }[] = [
+  { key: 'last_7d', label: 'Last 7 days' },
+  { key: 'last_30d', label: 'Last 30 days' },
+  { key: 'last_90d', label: 'Last 90 days' },
+  { key: 'this_month', label: 'This month' },
+  { key: 'previous_month', label: 'Previous month' },
+];
 
 interface TalentUsageSummary {
   uniqueRecruitersSearching: number;
+  uniqueRecruitersViewing: number;
+  uniqueProfilesViewed: number;
   totalSearches: number;
   totalSearchPages: number;
   totalProfileViews: number;
   avgSearchesPerActiveRecruiter: number;
-  searchToViewRate: number;
+  searcherToViewerRate: number;
+  searchToViewRate?: number;
 }
 
 interface TalentUsageStats {
-  days: PeriodDays;
+  periodKey: PeriodKey;
   includeAdmin: boolean;
   period: { from: string; to: string };
   priorPeriod: { from: string; to: string };
@@ -27,10 +38,12 @@ interface TalentUsageStats {
   priorSummary: TalentUsageSummary;
   deltas: {
     uniqueRecruitersSearching: number | null;
+    uniqueRecruitersViewing: number | null;
+    uniqueProfilesViewed: number | null;
     totalSearches: number | null;
     totalProfileViews: number | null;
     avgSearchesPerActiveRecruiter: number | null;
-    searchToViewRate: number | null;
+    searcherToViewerRate: number | null;
   };
   daily: Array<{
     date: string;
@@ -47,6 +60,27 @@ interface TalentUsageStats {
     searches: number;
     profileViews: number;
   }>;
+  savedSearches: {
+    totalSavedSearches: number;
+    recruitersWithSavedSearch: number;
+    activeSavedSearches: number;
+  };
+  alerts: {
+    eventsInPeriod: number;
+    recordedAsSent: number;
+    pending: number;
+    failed: number;
+    includedInDigest: number;
+    suppressed: number;
+  };
+  priorAlerts: {
+    eventsInPeriod: number;
+    recordedAsSent: number;
+  };
+  alertDeltas: {
+    eventsInPeriod: number | null;
+    recordedAsSent: number | null;
+  };
 }
 
 function formatDelta(value: number | null): string {
@@ -76,7 +110,7 @@ function formatShortDate(iso: string): string {
 export default function AdminTalentUsagePage() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
-  const [days, setDays] = useState<PeriodDays>(30);
+  const [period, setPeriod] = useState<PeriodKey>('last_30d');
   const [includeAdmin, setIncludeAdmin] = useState(false);
   const [stats, setStats] = useState<TalentUsageStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,7 +129,7 @@ export default function AdminTalentUsagePage() {
       setLoading(true);
       setError('');
       const data = (await adminApi.getTalentUsageStats({
-        days,
+        period,
         includeAdmin,
       })) as TalentUsageStats;
       setStats(data);
@@ -104,7 +138,7 @@ export default function AdminTalentUsagePage() {
     } finally {
       setLoading(false);
     }
-  }, [days, includeAdmin]);
+  }, [period, includeAdmin]);
 
   useEffect(() => {
     if (user?.role === 'admin') {
@@ -144,16 +178,28 @@ export default function AdminTalentUsagePage() {
           delta: stats.deltas.totalProfileViews,
         },
         {
+          label: 'Unique recruiters viewing',
+          value: String(stats.summary.uniqueRecruitersViewing),
+          prior: String(stats.priorSummary.uniqueRecruitersViewing),
+          delta: stats.deltas.uniqueRecruitersViewing,
+        },
+        {
+          label: 'Unique profiles viewed',
+          value: String(stats.summary.uniqueProfilesViewed),
+          prior: String(stats.priorSummary.uniqueProfilesViewed),
+          delta: stats.deltas.uniqueProfilesViewed,
+        },
+        {
           label: 'Avg searches / active recruiter',
           value: String(stats.summary.avgSearchesPerActiveRecruiter),
           prior: String(stats.priorSummary.avgSearchesPerActiveRecruiter),
           delta: stats.deltas.avgSearchesPerActiveRecruiter,
         },
         {
-          label: 'Search → view rate',
-          value: formatRate(stats.summary.searchToViewRate),
-          prior: formatRate(stats.priorSummary.searchToViewRate),
-          delta: stats.deltas.searchToViewRate,
+          label: 'Searcher-to-viewer rate',
+          value: formatRate(stats.summary.searcherToViewerRate),
+          prior: formatRate(stats.priorSummary.searcherToViewerRate),
+          delta: stats.deltas.searcherToViewerRate,
         },
       ]
     : [];
@@ -169,25 +215,26 @@ export default function AdminTalentUsagePage() {
           <h1 className="text-3xl font-bold text-gray-900 mt-4">Talent search usage</h1>
           <p className="text-gray-600 mt-2 max-w-3xl">
             First-party metrics for how intensely recruiters search and view talent profiles.
-            Use the period toggle and prior-period deltas as a baseline when judging marketing
-            or product changes.
+            Period boundaries use UTC. Prior-period deltas are a baseline for marketing or
+            product changes. Searcher-to-viewer rate is unique searchers who also viewed a
+            profile — not a session conversion rate.
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 mb-6">
-          <div className="inline-flex rounded-md border border-gray-300 bg-white overflow-hidden">
-            {([7, 30, 90] as PeriodDays[]).map((option) => (
+          <div className="inline-flex flex-wrap rounded-md border border-gray-300 bg-white overflow-hidden">
+            {PERIOD_OPTIONS.map((option) => (
               <button
-                key={option}
+                key={option.key}
                 type="button"
-                onClick={() => setDays(option)}
-                className={`px-4 py-2 text-sm font-medium ${
-                  days === option
+                onClick={() => setPeriod(option.key)}
+                className={`px-3 py-2 text-sm font-medium ${
+                  period === option.key
                     ? 'bg-indigo-600 text-white'
                     : 'text-gray-700 hover:bg-gray-50'
                 }`}
               >
-                {option} days
+                {option.label}
               </button>
             ))}
           </div>
@@ -213,17 +260,21 @@ export default function AdminTalentUsagePage() {
         ) : stats ? (
           <>
             <p className="text-sm text-gray-500 mb-4">
-              Current: {formatShortDate(stats.period.from)} – {formatShortDate(stats.period.to)}.
-              Prior: {formatShortDate(stats.priorPeriod.from)} –{' '}
+              Current (UTC): {formatShortDate(stats.period.from)} –{' '}
+              {formatShortDate(stats.period.to)}. Prior:{' '}
+              {formatShortDate(stats.priorPeriod.from)} –{' '}
               {formatShortDate(stats.priorPeriod.to)}.
               {stats.summary.totalSearchPages > 0
                 ? ` Pagination loads: ${stats.summary.totalSearchPages}.`
                 : ''}
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mb-8">
               {summaryCards.map((card) => (
-                <div key={card.label} className="bg-white rounded-lg shadow p-4 border-l-4 border-indigo-500">
+                <div
+                  key={card.label}
+                  className="bg-white rounded-lg shadow p-4 border-l-4 border-indigo-500"
+                >
                   <p className="text-sm font-medium text-gray-600">{card.label}</p>
                   <p className="text-2xl font-bold text-gray-900 mt-1">{card.value}</p>
                   <p className="text-xs text-gray-500 mt-2">
@@ -232,6 +283,89 @@ export default function AdminTalentUsagePage() {
                   </p>
                 </div>
               ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
+              <div className="bg-white rounded-lg shadow p-6 border-l-4 border-teal-500">
+                <h2 className="text-lg font-semibold text-gray-900">Saved searches</h2>
+                <p className="text-sm text-gray-500 mt-1 mb-4">
+                  Current totals from TalentSavedSearch (not period-filtered)
+                </p>
+                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <dt className="text-gray-600">Total saved searches</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.savedSearches.totalSavedSearches}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Recruiters with ≥1</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.savedSearches.recruitersWithSavedSearch}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Active / enabled</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.savedSearches.activeSavedSearches}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="bg-white rounded-lg shadow p-6 border-l-4 border-amber-500">
+                <h2 className="text-lg font-semibold text-gray-900">Talent Alerts</h2>
+                <p className="text-sm text-gray-500 mt-1 mb-4">
+                  Event records in this period. “Recorded as sent” means status=sent on the
+                  durable event — not email delivery, opens, or clicks.
+                </p>
+                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <dt className="text-gray-600">Events generated</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.alerts.eventsInPeriod}
+                    </dd>
+                    <dd className="text-xs text-gray-500">
+                      Prior: {stats.priorAlerts.eventsInPeriod}{' '}
+                      <span className={deltaClass(stats.alertDeltas.eventsInPeriod)}>
+                        ({formatDelta(stats.alertDeltas.eventsInPeriod)})
+                      </span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Recorded as sent</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.alerts.recordedAsSent}
+                    </dd>
+                    <dd className="text-xs text-gray-500">
+                      Prior: {stats.priorAlerts.recordedAsSent}{' '}
+                      <span className={deltaClass(stats.alertDeltas.recordedAsSent)}>
+                        ({formatDelta(stats.alertDeltas.recordedAsSent)})
+                      </span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Pending</dt>
+                    <dd className="text-2xl font-bold text-gray-900">{stats.alerts.pending}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Failed</dt>
+                    <dd className="text-2xl font-bold text-gray-900">{stats.alerts.failed}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">In digest queue</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.alerts.includedInDigest}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Suppressed</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.alerts.suppressed}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
             </div>
 
             <div className="bg-white rounded-lg shadow overflow-hidden mb-8">

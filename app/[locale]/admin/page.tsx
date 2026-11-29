@@ -22,6 +22,62 @@ interface Statistics {
   pendingCertificates: number;
 }
 
+type AdminPeriodKey = 'last_7d' | 'last_30d' | 'last_90d' | 'this_month' | 'previous_month';
+
+interface PeriodKpis {
+  periodKey: AdminPeriodKey;
+  period: { from: string; to: string };
+  priorPeriod: { from: string; to: string };
+  candidates: {
+    totalCandidateProfiles: number;
+    newCandidateProfiles: number;
+    newCandidateRegistrations: number;
+  };
+  priorCandidates: {
+    newCandidateProfiles: number;
+    newCandidateRegistrations: number;
+  };
+  candidateDeltas: {
+    newCandidateProfiles: number | null;
+    newCandidateRegistrations: number | null;
+  };
+  recruiters: {
+    totalRecruiters: number;
+    activeRecruiters: number;
+    recruitersWhoSearched: number;
+    recruitersWhoViewed: number;
+  };
+  priorRecruiters: {
+    activeRecruiters: number;
+    recruitersWhoSearched: number;
+    recruitersWhoViewed: number;
+  };
+  recruiterDeltas: {
+    activeRecruiters: number | null;
+    recruitersWhoSearched: number | null;
+    recruitersWhoViewed: number | null;
+  };
+  registrationsBySource: {
+    jobSeekers: Array<{ sourceCategory: string; count: number }>;
+    recruiters: Array<{ sourceCategory: string; count: number }>;
+    allRolesTotal: Array<{ sourceCategory: string; count: number }>;
+  };
+}
+
+const ADMIN_PERIOD_OPTIONS: { key: AdminPeriodKey; label: string }[] = [
+  { key: 'last_7d', label: 'Last 7 days' },
+  { key: 'last_30d', label: 'Last 30 days' },
+  { key: 'last_90d', label: 'Last 90 days' },
+  { key: 'this_month', label: 'This month' },
+  { key: 'previous_month', label: 'Previous month' },
+];
+
+function formatPeriodDelta(value: number | null): string {
+  if (value == null) return 'n/a';
+  if (value === 0) return '0%';
+  return `${value > 0 ? '+' : ''}${value}%`;
+}
+
 type CategoryType = 'job-seekers' | 'recruiters' | 'jobs' | 'cvs' | 'companies' | 'applications' | 'career-advice' | null;
 
 // Helper functions for applications status
@@ -180,6 +236,8 @@ function AdminDashboard() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const [statistics, setStatistics] = useState<Statistics | null>(null);
+  const [periodKey, setPeriodKey] = useState<AdminPeriodKey>('last_30d');
+  const [periodKpis, setPeriodKpis] = useState<PeriodKpis | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<CategoryType>(null);
   const [tableData, setTableData] = useState<any[]>([]);
@@ -237,10 +295,10 @@ function AdminDashboard() {
 
   useEffect(() => {
     if (user && user.role === 'admin') {
-      loadStatistics();
+      loadStatistics(periodKey);
       setLoading(false);
     }
-  }, [user]);
+  }, [user, periodKey]);
 
   // Handle section query parameter separately after component mounts
   useEffect(() => {
@@ -319,10 +377,13 @@ function AdminDashboard() {
     }
   }, [selectedCategory, statusFilter, companyFilter, jobSeekerFilter, sortColumn, sortDirection, currentPage]);
 
-  const loadStatistics = async () => {
+  const loadStatistics = async (period: AdminPeriodKey = periodKey) => {
     try {
-      const data = await adminApi.getStatistics();
+      const data = await adminApi.getStatistics({ period });
       setStatistics(data.statistics);
+      if (data.periodKpis) {
+        setPeriodKpis(data.periodKpis as PeriodKpis);
+      }
     } catch (err: any) {
       console.error('Failed to load statistics:', err);
       // Don't show error for statistics, just log it
@@ -1150,6 +1211,177 @@ function AdminDashboard() {
                 </div>
               </div>
             </Link>
+          </div>
+        )}
+
+        {/* Period KPIs (UTC) — additive; all-time cards above are unchanged */}
+        {periodKpis && (
+          <div className="mb-8">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+              <div>
+                <h2 className="text-xl font-bold text-gray-900">Period KPIs</h2>
+                <p className="text-sm text-gray-600 mt-1">
+                  UTC boundaries. Active recruiters = unique recruiters with a talent search or
+                  profile view in the period (not lastOnline).
+                </p>
+              </div>
+              <div className="inline-flex flex-wrap rounded-md border border-gray-300 bg-white overflow-hidden">
+                {ADMIN_PERIOD_OPTIONS.map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => setPeriodKey(option.key)}
+                    className={`px-3 py-2 text-sm font-medium ${
+                      periodKey === option.key
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-xs text-gray-500 mb-3">
+              {new Date(periodKpis.period.from).toLocaleDateString()} –{' '}
+              {new Date(periodKpis.period.to).toLocaleDateString()} (prior:{' '}
+              {new Date(periodKpis.priorPeriod.from).toLocaleDateString()} –{' '}
+              {new Date(periodKpis.priorPeriod.to).toLocaleDateString()})
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mb-4">
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-orange-500">
+                <p className="text-sm text-gray-600">Searchable candidate profiles</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.candidates.totalCandidateProfiles}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">Directory-aligned all-time total</p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-orange-400">
+                <p className="text-sm text-gray-600">New published profiles</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.candidates.newCandidateProfiles}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Prior: {periodKpis.priorCandidates.newCandidateProfiles} (
+                  {formatPeriodDelta(periodKpis.candidateDeltas.newCandidateProfiles)})
+                </p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-blue-500">
+                <p className="text-sm text-gray-600">New job-seeker registrations</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.candidates.newCandidateRegistrations}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Prior: {periodKpis.priorCandidates.newCandidateRegistrations} (
+                  {formatPeriodDelta(periodKpis.candidateDeltas.newCandidateRegistrations)})
+                </p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-green-500">
+                <p className="text-sm text-gray-600">Total recruiters</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.recruiters.totalRecruiters}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">All-time registered</p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-green-600">
+                <p className="text-sm text-gray-600">Active recruiters</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.recruiters.activeRecruiters}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Prior: {periodKpis.priorRecruiters.activeRecruiters} (
+                  {formatPeriodDelta(periodKpis.recruiterDeltas.activeRecruiters)})
+                </p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-indigo-500">
+                <p className="text-sm text-gray-600">Recruiters who searched</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.recruiters.recruitersWhoSearched}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Prior: {periodKpis.priorRecruiters.recruitersWhoSearched} (
+                  {formatPeriodDelta(periodKpis.recruiterDeltas.recruitersWhoSearched)})
+                </p>
+              </div>
+              <div className="bg-white rounded-lg shadow p-4 border-l-4 border-cyan-500">
+                <p className="text-sm text-gray-600">Recruiters who viewed profiles</p>
+                <p className="text-2xl font-bold text-gray-900 mt-1">
+                  {periodKpis.recruiters.recruitersWhoViewed}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Prior: {periodKpis.priorRecruiters.recruitersWhoViewed} (
+                  {formatPeriodDelta(periodKpis.recruiterDeltas.recruitersWhoViewed)})
+                </p>
+              </div>
+            </div>
+            {(periodKpis.registrationsBySource.jobSeekers.length > 0 ||
+              periodKpis.registrationsBySource.recruiters.length > 0 ||
+              periodKpis.registrationsBySource.allRolesTotal.length > 0) && (
+              <div className="bg-white rounded-lg shadow overflow-hidden">
+                <div className="px-4 py-3 border-b border-gray-200">
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    Registrations by acquisition source (period)
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-0 divide-y md:divide-y-0 md:divide-x divide-gray-100">
+                  {(
+                    [
+                      {
+                        title: 'Job seekers',
+                        rows: periodKpis.registrationsBySource.jobSeekers,
+                      },
+                      {
+                        title: 'Recruiters',
+                        rows: periodKpis.registrationsBySource.recruiters,
+                      },
+                      {
+                        title: 'All roles (total)',
+                        rows: periodKpis.registrationsBySource.allRolesTotal,
+                      },
+                    ] as const
+                  ).map((section) => (
+                    <div key={section.title}>
+                      <div className="px-4 py-2 bg-gray-50 border-b border-gray-100">
+                        <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide">
+                          {section.title}
+                        </p>
+                      </div>
+                      <table className="min-w-full text-sm">
+                        <thead className="bg-white">
+                          <tr>
+                            <th className="px-4 py-2 text-left text-gray-600">Source</th>
+                            <th className="px-4 py-2 text-right text-gray-600">Count</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {section.rows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={2}
+                                className="px-4 py-2 text-gray-500 text-center"
+                              >
+                                None
+                              </td>
+                            </tr>
+                          ) : (
+                            section.rows.map((row) => (
+                              <tr key={`${section.title}-${row.sourceCategory}`}>
+                                <td className="px-4 py-2 text-gray-900">
+                                  {row.sourceCategory}
+                                </td>
+                                <td className="px-4 py-2 text-right text-gray-900">
+                                  {row.count}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

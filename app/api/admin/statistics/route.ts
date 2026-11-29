@@ -1,18 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/db';
-import User from '@/models/User';
-import Job from '@/models/Job';
-import CV from '@/models/CV';
 import CareerAdvice from '@/models/CareerAdvice';
 import { requireRole } from '@/lib/auth';
 import mongoose from 'mongoose';
+import {
+  getAdminPeriodKpis,
+} from '@/lib/adminKpiStats';
+import {
+  isAdminPeriodKey,
+  type AdminPeriodKey,
+} from '@/lib/adminPeriod';
 
 // GET - Get statistics (admin only)
 export async function GET(request: NextRequest) {
   try {
     await requireRole(request, ['admin']);
-    
-    // Add timeout for database connection
+
     const dbPromise = connectDB();
     const timeoutPromise = new Promise((_, reject) =>
       setTimeout(() => reject(new Error('Database connection timeout after 10 seconds')), 10000)
@@ -24,9 +27,23 @@ export async function GET(request: NextRequest) {
       throw new Error('Database object not available');
     }
 
-    // Get counts using native MongoDB driver for better performance
+    const { searchParams } = new URL(request.url);
+    const periodParam = searchParams.get('period');
+    const periodKey: AdminPeriodKey =
+      periodParam && isAdminPeriodKey(periodParam) ? periodParam : 'last_30d';
+
     const collectionName = CareerAdvice.collection.name;
-    const [jobSeekersCount, recruitersCount, jobsCount, cvsCount, companiesCount, applicationsCount, careerAdviceCount, pendingCertificatesResult] = await Promise.all([
+    const [
+      jobSeekersCount,
+      recruitersCount,
+      jobsCount,
+      cvsCount,
+      companiesCount,
+      applicationsCount,
+      careerAdviceCount,
+      pendingCertificatesResult,
+      periodKpis,
+    ] = await Promise.all([
       dbConnection.collection('users').countDocuments({ role: 'job-seeker' }),
       dbConnection.collection('users').countDocuments({ role: 'recruiter' }),
       dbConnection.collection('jobs').countDocuments({}),
@@ -39,6 +56,7 @@ export async function GET(request: NextRequest) {
         { $match: { 'verifiedCertificates.verificationStatus': 'pending_review' } },
         { $count: 'count' },
       ]).toArray(),
+      getAdminPeriodKpis(periodKey),
     ]);
 
     const pendingCertificates = pendingCertificatesResult[0]?.count ?? 0;
@@ -54,6 +72,7 @@ export async function GET(request: NextRequest) {
         careerAdvice: careerAdviceCount,
         pendingCertificates,
       },
+      periodKpis,
     }, { status: 200 });
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -79,4 +98,3 @@ export async function GET(request: NextRequest) {
     );
   }
 }
-

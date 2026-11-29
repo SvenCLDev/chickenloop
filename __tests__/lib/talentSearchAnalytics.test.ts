@@ -1,7 +1,9 @@
+import mongoose from 'mongoose';
 import {
   getActiveFilterKeys,
   labelForFilterKey,
   listEventForPage,
+  resolveCompanyIdForAnalytics,
   snapshotCandidateFilters,
 } from '@/lib/talentSearchAnalytics';
 
@@ -52,4 +54,17 @@ describe('talentSearchAnalytics helpers', () => {
     expect(labelForFilterKey('verifiedOnly')).toBe('Verified only');
     expect(labelForFilterKey('custom')).toBe('custom');
   });
+
+  it('stores companyId when available and omits when unavailable', () => {
+    const valid = '507f1f77bcf86cd799439011';
+    const resolved = resolveCompanyIdForAnalytics(valid);
+    expect(resolved).toBeInstanceOf(mongoose.Types.ObjectId);
+    expect(String(resolved)).toBe(valid);
+
+    expect(resolveCompanyIdForAnalytics(null)).toBeNull();
+    expect(resolveCompanyIdForAnalytics(undefined)).toBeNull();
+    expect(resolveCompanyIdForAnalytics('')).toBeNull();
+    expect(resolveCompanyIdForAnalytics('not-an-object-id')).toBeNull();
+  });
 });
+

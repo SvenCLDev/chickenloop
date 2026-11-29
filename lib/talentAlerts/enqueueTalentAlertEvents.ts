@@ -5,6 +5,7 @@ import {
   findMatchingTalentSavedSearches,
   groupMatchesByRecruiter,
 } from '@/lib/talentAlerts/matchCvToSavedSearches';
+import { stampFirstSearchableAtOnDoc } from '@/lib/firstSearchableAt';
 
 function utcDayKey(date = new Date()): string {
   return date.toISOString().slice(0, 10);
@@ -25,8 +26,7 @@ export async function enqueueSavedSearchMatchesForCv(cvId: string): Promise<{
     return { eventsCreated: 0, immediateRecruiterIds: [] };
   }
 
-  if (!(cv as { firstSearchableAt?: Date }).firstSearchableAt) {
-    (cv as { firstSearchableAt?: Date }).firstSearchableAt = new Date();
+  if (stampFirstSearchableAtOnDoc(cv as { firstSearchableAt?: Date; published?: boolean })) {
     await cv.save();
   }
 

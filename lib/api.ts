@@ -116,8 +116,21 @@ export async function apiRequest(
 }
 
 export const authApi = {
-  register: (data: { email: string; password: string; name: string; role: string; turnstileToken?: string | null; website?: string }) =>
+  register: (data: {
+    email: string;
+    password: string;
+    name: string;
+    role: string;
+    turnstileToken?: string | null;
+    website?: string;
+    acquisition?: Record<string, unknown> | null;
+  }) =>
     apiRequest('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  attachAcquisition: (data: Record<string, unknown>) =>
+    apiRequest('/auth/acquisition', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -494,7 +507,12 @@ export const adminApi = {
       : '/admin/audit-logs';
     return apiRequest(endpoint);
   },
-  getStatistics: () => apiRequest('/admin/statistics'),
+  getStatistics: (params?: { period?: string }) => {
+    const queryParams = new URLSearchParams();
+    if (params?.period) queryParams.set('period', params.period);
+    const queryString = queryParams.toString();
+    return apiRequest(`/admin/statistics${queryString ? `?${queryString}` : ''}`);
+  },
   getCVs: (params?: { search?: string; sortBy?: string; sortOrder?: 'asc' | 'desc' }) => {
     const queryParams = new URLSearchParams();
     if (params?.search) queryParams.set('search', params.search);
@@ -591,8 +609,13 @@ export const adminApi = {
     return apiRequest(`/admin/equipment-waitlist${queryString ? `?${queryString}` : ''}`);
   },
   getSurveyStats: () => apiRequest('/admin/surveys'),
-  getTalentUsageStats: (params?: { days?: 7 | 30 | 90; includeAdmin?: boolean }) => {
+  getTalentUsageStats: (params?: {
+    period?: string;
+    days?: 7 | 30 | 90;
+    includeAdmin?: boolean;
+  }) => {
     const queryParams = new URLSearchParams();
+    if (params?.period) queryParams.set('period', params.period);
     if (params?.days) queryParams.set('days', String(params.days));
     if (params?.includeAdmin) queryParams.set('includeAdmin', '1');
     const queryString = queryParams.toString();

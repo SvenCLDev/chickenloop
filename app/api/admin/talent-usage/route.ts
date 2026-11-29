@@ -4,25 +4,42 @@ import {
   getTalentUsageStats,
   type TalentUsagePeriodDays,
 } from '@/lib/talentUsageStats';
-
-const ALLOWED_DAYS = new Set([7, 30, 90]);
+import {
+  isAdminPeriodKey,
+  periodKeyFromDays,
+  type AdminPeriodKey,
+} from '@/lib/adminPeriod';
 
 /**
- * GET /api/admin/talent-usage?days=30&includeAdmin=1
- * Aggregated recruiter talent-search intensity for the admin dashboard.
+ * GET /api/admin/talent-usage?period=last_30d&includeAdmin=1
+ * Also accepts legacy ?days=7|30|90
  */
 export async function GET(request: NextRequest) {
   try {
     await requireRole(request, ['admin']);
 
     const { searchParams } = new URL(request.url);
-    const daysRaw = Number(searchParams.get('days') || 30);
-    const days = (ALLOWED_DAYS.has(daysRaw) ? daysRaw : 30) as TalentUsagePeriodDays;
+    const periodParam = searchParams.get('period');
+    const daysRaw = Number(searchParams.get('days') || 0);
+
+    let period: AdminPeriodKey = 'last_30d';
+    if (periodParam && isAdminPeriodKey(periodParam)) {
+      period = periodParam;
+    } else if (daysRaw) {
+      period = periodKeyFromDays(daysRaw) ?? 'last_30d';
+    }
+
     const includeAdmin =
       searchParams.get('includeAdmin') === '1' ||
       searchParams.get('includeAdmin') === 'true';
 
-    const stats = await getTalentUsageStats({ days, includeAdmin });
+    const stats = await getTalentUsageStats({
+      period,
+      days: ([7, 30, 90].includes(daysRaw)
+        ? daysRaw
+        : undefined) as TalentUsagePeriodDays | undefined,
+      includeAdmin,
+    });
 
     return NextResponse.json(stats, { status: 200 });
   } catch (error: unknown) {

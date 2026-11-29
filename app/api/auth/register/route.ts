@@ -9,13 +9,27 @@ import { getWelcomeEmail } from '@/lib/emailTemplates';
 import { getBaseUrlForAuthEmails } from '@/lib/baseUrlForAuthEmails';
 import { verifyTurnstile } from '@/lib/security/verifyTurnstile';
 import { isEmailBlocked } from '@/lib/blockedEmail';
+import {
+  acquisitionForUserCreate,
+  parseAcquisitionPayload,
+} from '@/lib/acquisition';
 
 export async function POST(request: NextRequest) {
   try {
     await connectDB();
 
-    const { email, password, name, role, sendEmail: sendEmailParam, turnstileToken, website } = await request.json();
+    const {
+      email,
+      password,
+      name,
+      role,
+      sendEmail: sendEmailParam,
+      turnstileToken,
+      website,
+      acquisition: acquisitionRaw,
+    } = await request.json();
     const sendEmail = sendEmailParam !== false; // default true
+    const acquisition = parseAcquisitionPayload(acquisitionRaw);
 
     if (typeof website === 'string' && website.trim() !== '') {
       return NextResponse.json(
@@ -78,6 +92,7 @@ export async function POST(request: NextRequest) {
       providers: {
         credentials: { passwordHash: hashedPassword },
       },
+      ...(acquisition ? { acquisition: acquisitionForUserCreate(acquisition) } : {}),
     });
 
     // Create default email preferences for new user

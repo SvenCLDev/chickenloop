@@ -2,6 +2,7 @@
 
 import { AuthProvider } from '../contexts/AuthContext';
 import { CookieConsentProvider } from '../contexts/CookieConsentContext';
+import AcquisitionCapture from './AcquisitionCapture';
 import ConsentGatedGoogleAnalytics from './ConsentGatedGoogleAnalytics';
 import CookieConsentBanner from './CookieConsentBanner';
 import { SessionProvider } from 'next-auth/react';
@@ -12,6 +13,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
       <AuthProvider>
         <CookieConsentProvider>
           <>
+            <AcquisitionCapture />
             <div className="flex-1">{children}</div>
             <CookieConsentBanner />
             <ConsentGatedGoogleAnalytics />
