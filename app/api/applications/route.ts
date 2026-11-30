@@ -453,7 +453,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // If jobId not provided, check recruiter's published jobs
+      // If jobId not provided, optionally attach a published job when available.
+      // Recruiters may contact candidates with no published jobs (proactive outreach).
       let finalJobId: string | null = jobId || null;
       if (!finalJobId) {
         const publishedJobs = await Job.find({
@@ -461,18 +462,11 @@ export async function POST(request: NextRequest) {
           published: true,
         }).populate('companyId', 'name').select('_id title companyId city').lean();
 
-        if (publishedJobs.length === 0) {
-          return NextResponse.json(
-            { error: 'You need at least one published job to contact candidates' },
-            { status: 400 }
-          );
-        }
-
-        // If only one published job, auto-assign it
         if (publishedJobs.length === 1) {
+          // Single published job — auto-assign for convenience
           finalJobId = String(publishedJobs[0]._id);
-        } else {
-          // Multiple jobs - return them so frontend can show selection modal
+        } else if (publishedJobs.length > 1) {
+          // Multiple jobs — return them so frontend can show selection modal
           return NextResponse.json(
             {
               error: 'Please select a job',
@@ -488,6 +482,7 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
+        // Zero published jobs: proceed with finalJobId = null
       }
 
       // Verify jobId if provided

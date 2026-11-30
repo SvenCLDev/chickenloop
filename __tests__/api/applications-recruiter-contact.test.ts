@@ -5,6 +5,9 @@
  * never "applied" status. This is a safeguard against accidental regression.
  */
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 describe('Recruiter Contact Status Assignment', () => {
   /**
    * SAFEGUARD TEST: Verify that recruiter contact uses "contacted" status
@@ -63,5 +66,22 @@ describe('Recruiter Contact Status Assignment', () => {
     // "contacted" must have allowed transitions
     expect(ALLOWED_TRANSITIONS[contactedStatus]).toBeDefined();
     expect(ALLOWED_TRANSITIONS[contactedStatus].length).toBeGreaterThan(0);
+  });
+
+  /**
+   * SAFEGUARD: Contact Candidate must not require a published job.
+   * Zero published jobs → proceed with null jobId (proactive recruitment).
+   */
+  it('must not reject contact when recruiter has no published jobs', () => {
+    const routeSource = readFileSync(
+      join(process.cwd(), 'app/api/applications/route.ts'),
+      'utf8'
+    );
+    expect(routeSource).not.toContain(
+      'You need at least one published job to contact candidates'
+    );
+    expect(routeSource).toContain(
+      'Zero published jobs: proceed with finalJobId = null'
+    );
   });
 });

@@ -851,9 +851,22 @@ function CVDetailContent() {
             <h2 className="text-2xl font-bold text-gray-900 mb-4">
               Candidate contacted
             </h2>
-            <p className="text-gray-600 mb-6">
+            <p className="text-gray-600 mb-4">
               Chickenloop has sent an email to this candidate letting them know that you are interested in their profile.
               The candidate has been invited to contact you directly or submit an application.
+            </p>
+            <p className="text-sm text-gray-500 mb-3">
+              Recruiting for a specific position? Publish your job on Chickenloop to
+              reach more qualified watersports professionals.
+            </p>
+            <p className="mb-6">
+              <Link
+                href="/recruiter/jobs/new"
+                className="text-sm text-blue-600 hover:text-blue-800 underline underline-offset-2"
+                onClick={() => setShowContactSuccessModal(false)}
+              >
+                Publish a job
+              </Link>
             </p>
             <button
               onClick={() => setShowContactSuccessModal(false)}
