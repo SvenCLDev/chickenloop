@@ -81,6 +81,53 @@ interface TalentUsageStats {
     eventsInPeriod: number | null;
     recordedAsSent: number | null;
   };
+  contactActivity?: {
+    emailReveals: {
+      totalEvents: number;
+      uniqueRecruiters: number;
+      uniqueCandidates: number;
+      uniqueRecruiterCandidatePairs: number;
+    };
+    phoneReveals: {
+      totalEvents: number;
+      uniqueRecruiters: number;
+      uniqueCandidates: number;
+      uniqueRecruiterCandidatePairs: number;
+    };
+    emailClicks: {
+      totalEvents: number;
+      uniqueRecruiters: number;
+      uniqueCandidates: number;
+      uniqueRecruiterCandidatePairs: number;
+    };
+    phoneClicks: {
+      totalEvents: number;
+      uniqueRecruiters: number;
+      uniqueCandidates: number;
+      uniqueRecruiterCandidatePairs: number;
+    };
+    candidateContacted: {
+      totalEvents: number;
+      uniqueRecruiters: number;
+      uniqueCandidates: number;
+      uniqueRecruiterCandidatePairs: number;
+    };
+    uniqueRecruitersWhoRevealed: number;
+    uniqueCandidatesRevealed: number;
+    funnelUniqueRecruiters: {
+      searched: number;
+      viewedProfiles: number;
+      revealedContact: number;
+      initiatedContactAction: number;
+      confirmedContact: number;
+    };
+  };
+  contactDeltas?: {
+    emailReveals: number | null;
+    phoneReveals: number | null;
+    uniqueRecruitersWhoRevealed: number | null;
+    candidateContacted: number | null;
+  };
 }
 
 function formatDelta(value: number | null): string {
@@ -367,6 +414,117 @@ export default function AdminTalentUsagePage() {
                 </dl>
               </div>
             </div>
+
+            {stats.contactActivity && (
+              <div className="bg-white rounded-lg shadow p-6 border-l-4 border-rose-500 mb-8">
+                <h2 className="text-lg font-semibold text-gray-900">
+                  Candidate Contact Activity
+                </h2>
+                <p className="text-sm text-gray-500 mt-1 mb-4">
+                  Contact tracking starts with this release — there is no historical backfill.
+                  Reveals mean access to CV contact fields; mailto/tel clicks mean the recruiter
+                  opened a contact link (not that a message was sent or a call completed).
+                  Confirmed contact is the existing Contact Candidate action.
+                  Email and phone reveals are recorded once per recruiter–candidate pair for the
+                  lifetime of that pair; period totals count first-time reveals logged during the
+                  selected period, not every later access of the same contact field.
+                </p>
+
+                <h3 className="text-sm font-semibold text-gray-800 mb-2">
+                  Recruiter engagement funnel (unique recruiters)
+                </h3>
+                <dl className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-sm mb-6">
+                  <div>
+                    <dt className="text-gray-600">Searched</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.contactActivity.funnelUniqueRecruiters.searched}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Viewed profiles</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.contactActivity.funnelUniqueRecruiters.viewedProfiles}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Revealed contact</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.contactActivity.funnelUniqueRecruiters.revealedContact}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Initiated contact action</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.contactActivity.funnelUniqueRecruiters.initiatedContactAction}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-gray-600">Confirmed contact</dt>
+                    <dd className="text-2xl font-bold text-gray-900">
+                      {stats.contactActivity.funnelUniqueRecruiters.confirmedContact}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="overflow-x-auto">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-3 py-2 text-left text-gray-600">Metric</th>
+                        <th className="px-3 py-2 text-right text-gray-600">Events</th>
+                        <th className="px-3 py-2 text-right text-gray-600">Unique recruiters</th>
+                        <th className="px-3 py-2 text-right text-gray-600">Unique candidates</th>
+                        <th className="px-3 py-2 text-right text-gray-600">Unique pairs</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {(
+                        [
+                          ['Email reveals', stats.contactActivity.emailReveals],
+                          ['Phone reveals', stats.contactActivity.phoneReveals],
+                          ['Email link clicks', stats.contactActivity.emailClicks],
+                          ['Phone link clicks', stats.contactActivity.phoneClicks],
+                          [
+                            'Confirmed contacts (Contact Candidate)',
+                            stats.contactActivity.candidateContacted,
+                          ],
+                        ] as const
+                      ).map(([label, row]) => (
+                        <tr key={label}>
+                          <td className="px-3 py-2 text-gray-900">{label}</td>
+                          <td className="px-3 py-2 text-right text-gray-900">
+                            {row.totalEvents}
+                          </td>
+                          <td className="px-3 py-2 text-right text-gray-900">
+                            {row.uniqueRecruiters}
+                          </td>
+                          <td className="px-3 py-2 text-right text-gray-900">
+                            {row.uniqueCandidates}
+                          </td>
+                          <td className="px-3 py-2 text-right text-gray-900">
+                            {row.uniqueRecruiterCandidatePairs}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-gray-500 mt-3">
+                  Unique recruiters who revealed: {stats.contactActivity.uniqueRecruitersWhoRevealed}
+                  {' · '}
+                  Unique candidates revealed: {stats.contactActivity.uniqueCandidatesRevealed}
+                  {stats.contactDeltas ? (
+                    <>
+                      {' · '}
+                      Prior email reveals delta:{' '}
+                      <span className={deltaClass(stats.contactDeltas.emailReveals)}>
+                        {formatDelta(stats.contactDeltas.emailReveals)}
+                      </span>
+                    </>
+                  ) : null}
+                </p>
+              </div>
+            )}
 
             <div className="bg-white rounded-lg shadow overflow-hidden mb-8">
               <div className="px-6 py-4 border-b border-gray-200">

@@ -153,8 +153,10 @@ function ViewCVPageContent() {
 
           {previewAsRecruiter && (
             <div className="mb-6 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-              This is how recruiters see your published profile on Talent. Email and phone are visible
-              to them here; other instructors never see your contact details in the directory.
+              This is how recruiters see your published profile on Talent. Recruiters may reveal
+              email and phone through an explicit action; that access may be logged for platform
+              security and product analytics. Other instructors never see your contact details in
+              the directory.
               {cv.published === false && (
                 <span className="block mt-1 font-medium">
                   Your profile is currently unpublished — recruiters will not find you until you

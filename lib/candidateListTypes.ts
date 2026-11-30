@@ -29,7 +29,7 @@ export interface CandidateListItem {
   jobSeeker?: {
     _id: string;
     name?: string;
-    email?: string;
+    /** Intentionally omitted on Talent list — reveal API is the authorised path. */
     lastOnline?: string;
     updatedAt?: string;
   };

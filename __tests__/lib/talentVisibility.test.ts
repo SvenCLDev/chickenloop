@@ -42,9 +42,11 @@ describe('talentVisibility', () => {
     expect(row.regionLabel).toBe('ES');
     expect(row.profileLinkAllowed).toBe(false);
     expect(row.jobSeeker?.email).toBeUndefined();
+    expect(row.jobSeeker?.name).toBeUndefined();
+    expect(row.jobSeeker?._id).toBe('u1');
   });
 
-  it('keeps full name for community but strips contacts', () => {
+  it('keeps full name for community but strips contacts and account name', () => {
     const row = applyTalentListVisibility(
       {
         _id: '1',
@@ -59,6 +61,26 @@ describe('talentVisibility', () => {
     expect(row.address).toBeUndefined();
     expect(row.profileLinkAllowed).toBe(true);
     expect(row.jobSeeker?.email).toBeUndefined();
+    expect(row.jobSeeker?.name).toBeUndefined();
+    expect(row.jobSeeker?._id).toBe('u1');
+  });
+
+  it('keeps jobSeeker.name for recruiters while stripping contacts', () => {
+    const row = applyTalentListVisibility(
+      {
+        _id: '1',
+        fullName: 'Jane Doe',
+        email: 'cv@example.com',
+        phone: '123',
+        jobSeeker: { _id: 'u1', name: 'Jane', email: 'account@example.com' },
+      },
+      'recruiter'
+    );
+
+    expect(row.email).toBeUndefined();
+    expect(row.phone).toBeUndefined();
+    expect(row.jobSeeker?.email).toBeUndefined();
+    expect(row.jobSeeker?.name).toBe('Jane');
   });
 
   it('strips detail contacts for community viewers', () => {

@@ -69,9 +69,34 @@ function regionFromCv(cv: {
   );
 }
 
+function stripJobSeekerEmail(
+  jobSeeker: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!jobSeeker || typeof jobSeeker !== 'object') return jobSeeker;
+  const rest = { ...jobSeeker };
+  delete rest.email;
+  return rest;
+}
+
 /**
- * Strip / redact list-row fields for non-recruiter viewers.
- * Mutates a plain object copy of each CV from loadCVs.
+ * Presence flags only — never include actual email/phone values.
+ */
+export function contactPresenceFlags(cv: {
+  email?: unknown;
+  phone?: unknown;
+}): { hasEmail: boolean; hasPhone: boolean } {
+  const email = typeof cv.email === 'string' ? cv.email.trim() : '';
+  const phone = typeof cv.phone === 'string' ? cv.phone.trim() : '';
+  return {
+    hasEmail: email.length > 0,
+    hasPhone: phone.length > 0,
+  };
+}
+
+/**
+ * Strip / redact list-row fields.
+ * Contact PII (CV email/phone, jobSeeker.email) is never returned on Talent list rows,
+ * including recruiters — reveal endpoint is the authorised path for values.
  */
 export function applyTalentListVisibility<T extends Record<string, unknown>>(
   cv: T,
@@ -85,6 +110,8 @@ export function applyTalentListVisibility<T extends Record<string, unknown>>(
     address?: string;
     summary?: string;
     pictures?: string[];
+    email?: string;
+    phone?: string;
     jobSeeker?: Record<string, unknown>;
     nationalityCountry?: string;
     preferredWorkCountries?: string[];
@@ -95,16 +122,25 @@ export function applyTalentListVisibility<T extends Record<string, unknown>>(
   next.regionLabel = regionFromCv(next);
   next.profileLinkAllowed = canOpenTalentProfile(tier);
 
+  // Never expose contact values on list for any tier
+  delete next.email;
+  delete next.phone;
+  if (next.jobSeeker) {
+    next.jobSeeker = stripJobSeekerEmail(next.jobSeeker);
+  }
+
   if (tier === 'recruiter') {
     next.displayName = fullName;
     return next;
   }
 
-  // Never expose contacts on list for community/anonymous
-  if (next.jobSeeker && typeof next.jobSeeker === 'object') {
-    const { email: _email, name: _name, ...rest } = next.jobSeeker;
-    next.jobSeeker = rest;
+  // Anonymous/community: also hide account name (fullName is redacted/kept separately)
+  if (next.jobSeeker) {
+    const js = { ...next.jobSeeker };
+    delete js.name;
+    next.jobSeeker = js;
   }
+
   delete next.address;
 
   if (tier === 'anonymous') {
@@ -120,24 +156,44 @@ export function applyTalentListVisibility<T extends Record<string, unknown>>(
 }
 
 /**
- * Strip contact PII from a detail CV for non-recruiter viewers.
- * Anonymous callers should not receive a full CV (API returns locked payload instead).
+ * Strip contact PII from detail CV for all Talent Network read tiers.
+ * Recruiters get hasEmail/hasPhone flags only; values come from the reveal API.
+ * Address remains visible to recruiters.
  */
 export function applyTalentDetailVisibility(
   cv: Record<string, unknown>,
   tier: TalentViewerTier
 ): Record<string, unknown> {
-  if (tier === 'recruiter') return cv;
+  const presence = contactPresenceFlags({
+    email: cv.email,
+    phone: cv.phone,
+  });
+
+  if (tier === 'recruiter') {
+    const next = { ...cv };
+    delete next.email;
+    delete next.phone;
+    if (next.jobSeeker && typeof next.jobSeeker === 'object' && next.jobSeeker !== null) {
+      next.jobSeeker = stripJobSeekerEmail(
+        next.jobSeeker as Record<string, unknown>
+      );
+    }
+    next.hasEmail = presence.hasEmail;
+    next.hasPhone = presence.hasPhone;
+    return next;
+  }
 
   const next = { ...cv };
   delete next.email;
   delete next.phone;
   delete next.address;
+  next.hasEmail = false;
+  next.hasPhone = false;
 
   if (next.jobSeeker && typeof next.jobSeeker === 'object' && next.jobSeeker !== null) {
-    const js = { ...(next.jobSeeker as Record<string, unknown>) };
-    delete js.email;
-    next.jobSeeker = js;
+    next.jobSeeker = stripJobSeekerEmail(
+      next.jobSeeker as Record<string, unknown>
+    );
   }
 
   return next;

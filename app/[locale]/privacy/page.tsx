@@ -39,6 +39,12 @@ export default function PrivacyPolicyPage() {
                 <li>Send job alert emails (only if you opt-in).</li>
                 <li>Respond to user inquiries and support requests.</li>
                 <li>Comply with legal obligations.</li>
+                <li>
+                  Operate the Talent Network securely, including logging when authenticated
+                  recruiters access candidate contact details for platform security and product
+                  analytics. These logs record that access occurred; they do not store the
+                  contact details themselves in the analytics event.
+                </li>
               </ul>
               <p className="text-gray-700 leading-relaxed mt-4">
                 We do not sell your personal data to third parties.

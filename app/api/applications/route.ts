@@ -620,6 +620,29 @@ export async function POST(request: NextRequest) {
           }
         }
         
+        // Analytics: candidate_contacted (CV id, not User id). Fire-and-forget.
+        {
+          const {
+            buildCandidateContactedDedupeKey,
+            logTalentContactEventOnce,
+          } = await import('@/lib/talentSearchAnalytics');
+          const jobIdForAnalytics =
+            finalJobId ||
+            (existingContact.jobId ? String(existingContact.jobId) : null);
+          void logTalentContactEventOnce({
+            event: 'candidate_contacted',
+            recruiterId: user.userId,
+            role: user.role || 'recruiter',
+            candidateId: String(cv._id),
+            jobId: jobIdForAnalytics,
+            dedupeKey: buildCandidateContactedDedupeKey(
+              user.userId,
+              String(cv._id),
+              jobIdForAnalytics
+            ),
+          });
+        }
+
         // Return success with updated application
         return NextResponse.json(
           {
@@ -724,6 +747,26 @@ export async function POST(request: NextRequest) {
       } catch (emailError) {
         // Log but don't fail the request if email fails
         console.error('Failed to send recruiter contact notification email:', emailError);
+      }
+
+      // Analytics: candidate_contacted (CV id). Fire-and-forget; never store emails.
+      {
+        const {
+          buildCandidateContactedDedupeKey,
+          logTalentContactEventOnce,
+        } = await import('@/lib/talentSearchAnalytics');
+        void logTalentContactEventOnce({
+          event: 'candidate_contacted',
+          recruiterId: user.userId,
+          role: user.role || 'recruiter',
+          candidateId: String(cv._id),
+          jobId: finalJobId,
+          dedupeKey: buildCandidateContactedDedupeKey(
+            user.userId,
+            String(cv._id),
+            finalJobId
+          ),
+        });
       }
 
       return NextResponse.json(

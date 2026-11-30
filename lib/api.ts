@@ -355,6 +355,16 @@ export const companyApi = {
 export const candidatesApi = {
   getAll: () => apiRequest('/candidates-list'),
   getOne: (id: string) => apiRequest(`/candidates-list/${id}`),
+  revealContact: (id: string, field: 'email' | 'phone') =>
+    apiRequest(`/candidates-list/${id}/reveal`, {
+      method: 'POST',
+      body: JSON.stringify({ field }),
+    }),
+  contactClick: (id: string, channel: 'email' | 'phone') =>
+    apiRequest(`/candidates-list/${id}/contact-click`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    }),
   toggleFavourite: (id: string) =>
     apiRequest(`/candidates-list/${id}/favourite`, {
       method: 'POST',

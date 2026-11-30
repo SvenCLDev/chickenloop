@@ -63,11 +63,11 @@ function isFeaturedCv(cv: CvDocumentForListItem): boolean {
 function mapJobSeeker(jobSeeker: JobSeekerDoc | null | undefined): CandidateListItem['jobSeeker'] {
   if (!jobSeeker) return undefined;
   const id = jobSeeker._id != null ? String(jobSeeker._id) : undefined;
-  if (!id || !jobSeeker.name || !jobSeeker.email) return undefined;
+  if (!id || !jobSeeker.name) return undefined;
+  // Do not include jobSeeker.email on Talent list items — reveal API is the authorised path.
   return {
     _id: id,
     name: jobSeeker.name,
-    email: jobSeeker.email,
     lastOnline: toIsoString(jobSeeker.lastOnline),
     updatedAt: toIsoString(jobSeeker.updatedAt),
   };

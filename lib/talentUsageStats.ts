@@ -77,6 +77,39 @@ export interface TalentAlertStats {
   suppressed: number;
 }
 
+/**
+ * Candidate contact activity (Phase 2).
+ * Reveals/clicks/contacted are not delivery or call completion.
+ */
+export interface ContactEventFamilyStats {
+  totalEvents: number;
+  uniqueRecruiters: number;
+  uniqueCandidates: number;
+  uniqueRecruiterCandidatePairs: number;
+}
+
+export interface TalentContactActivityStats {
+  emailReveals: ContactEventFamilyStats;
+  phoneReveals: ContactEventFamilyStats;
+  emailClicks: ContactEventFamilyStats;
+  phoneClicks: ContactEventFamilyStats;
+  candidateContacted: ContactEventFamilyStats;
+  /** Unique recruiters who revealed email or phone. */
+  uniqueRecruitersWhoRevealed: number;
+  /** Unique CVs whose email or phone was revealed. */
+  uniqueCandidatesRevealed: number;
+  /**
+   * Funnel: unique recruiters at each stage (absolute counts only — not conversion %).
+   */
+  funnelUniqueRecruiters: {
+    searched: number;
+    viewedProfiles: number;
+    revealedContact: number;
+    initiatedContactAction: number;
+    confirmedContact: number;
+  };
+}
+
 function startOfUtcDay(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
@@ -419,6 +452,118 @@ async function alertStats(from: Date, to: Date): Promise<TalentAlertStats> {
   });
 }
 
+async function contactFamilyStats(
+  from: Date,
+  to: Date,
+  roles: string[],
+  events: string[]
+): Promise<ContactEventFamilyStats> {
+  const match = {
+    createdAt: { $gte: from, $lt: to },
+    role: { $in: roles },
+    event: { $in: events },
+  };
+
+  const [totalEvents, uniqueRecruiters, uniqueCandidates, pairRows] =
+    await Promise.all([
+      TalentSearchAnalytics.countDocuments(match),
+      TalentSearchAnalytics.distinct('recruiterId', match),
+      TalentSearchAnalytics.distinct('candidateId', {
+        ...match,
+        candidateId: { $ne: null },
+      }),
+      TalentSearchAnalytics.aggregate<{ _id: null; pairs: number }>([
+        { $match: { ...match, candidateId: { $ne: null } } },
+        {
+          $group: {
+            _id: { recruiterId: '$recruiterId', candidateId: '$candidateId' },
+          },
+        },
+        { $count: 'pairs' },
+      ]),
+    ]);
+
+  return {
+    totalEvents,
+    uniqueRecruiters: uniqueRecruiters.length,
+    uniqueCandidates: uniqueCandidates.filter(Boolean).length,
+    uniqueRecruiterCandidatePairs: pairRows[0]?.pairs ?? 0,
+  };
+}
+
+async function summarizeContactActivity(
+  from: Date,
+  to: Date,
+  roles: string[]
+): Promise<TalentContactActivityStats> {
+  const matchBase = {
+    createdAt: { $gte: from, $lt: to },
+    role: { $in: roles },
+  };
+
+  const [
+    emailReveals,
+    phoneReveals,
+    emailClicks,
+    phoneClicks,
+    candidateContacted,
+    searched,
+    viewed,
+    revealedRecruiters,
+    revealedCandidates,
+    clickRecruiters,
+    contactedRecruiters,
+  ] = await Promise.all([
+    contactFamilyStats(from, to, roles, ['email_revealed']),
+    contactFamilyStats(from, to, roles, ['phone_revealed']),
+    contactFamilyStats(from, to, roles, ['contact_email_clicked']),
+    contactFamilyStats(from, to, roles, ['contact_phone_clicked']),
+    contactFamilyStats(from, to, roles, ['candidate_contacted']),
+    TalentSearchAnalytics.distinct('recruiterId', {
+      ...matchBase,
+      event: 'talent_search',
+    }),
+    TalentSearchAnalytics.distinct('recruiterId', {
+      ...matchBase,
+      event: 'talent_profile_view',
+    }),
+    TalentSearchAnalytics.distinct('recruiterId', {
+      ...matchBase,
+      event: { $in: ['email_revealed', 'phone_revealed'] },
+    }),
+    TalentSearchAnalytics.distinct('candidateId', {
+      ...matchBase,
+      event: { $in: ['email_revealed', 'phone_revealed'] },
+      candidateId: { $ne: null },
+    }),
+    TalentSearchAnalytics.distinct('recruiterId', {
+      ...matchBase,
+      event: { $in: ['contact_email_clicked', 'contact_phone_clicked'] },
+    }),
+    TalentSearchAnalytics.distinct('recruiterId', {
+      ...matchBase,
+      event: 'candidate_contacted',
+    }),
+  ]);
+
+  return {
+    emailReveals,
+    phoneReveals,
+    emailClicks,
+    phoneClicks,
+    candidateContacted,
+    uniqueRecruitersWhoRevealed: revealedRecruiters.length,
+    uniqueCandidatesRevealed: revealedCandidates.filter(Boolean).length,
+    funnelUniqueRecruiters: {
+      searched: searched.length,
+      viewedProfiles: viewed.length,
+      revealedContact: revealedRecruiters.length,
+      initiatedContactAction: clickRecruiters.length,
+      confirmedContact: contactedRecruiters.length,
+    },
+  };
+}
+
 function resolvePeriodFromOptions(options: {
   period?: AdminPeriodKey;
   days?: TalentUsagePeriodDays;
@@ -468,6 +613,8 @@ export async function getTalentUsageStats(options: {
     savedSearches,
     alerts,
     priorAlerts,
+    contactActivity,
+    priorContactActivity,
   ] = await Promise.all([
     summarizePeriod(periodStart, periodEnd, roles),
     summarizePeriod(priorFrom, priorTo, roles),
@@ -478,6 +625,8 @@ export async function getTalentUsageStats(options: {
     savedSearchStats(),
     alertStats(periodStart, periodEnd),
     alertStats(priorFrom, priorTo),
+    summarizeContactActivity(periodStart, periodEnd, roles),
+    summarizeContactActivity(priorFrom, priorTo, roles),
   ]);
 
   return {
@@ -535,6 +684,26 @@ export async function getTalentUsageStats(options: {
     alertDeltas: {
       eventsInPeriod: percentDelta(alerts.eventsInPeriod, priorAlerts.eventsInPeriod),
       recordedAsSent: percentDelta(alerts.recordedAsSent, priorAlerts.recordedAsSent),
+    },
+    contactActivity,
+    priorContactActivity,
+    contactDeltas: {
+      emailReveals: percentDelta(
+        contactActivity.emailReveals.totalEvents,
+        priorContactActivity.emailReveals.totalEvents
+      ),
+      phoneReveals: percentDelta(
+        contactActivity.phoneReveals.totalEvents,
+        priorContactActivity.phoneReveals.totalEvents
+      ),
+      uniqueRecruitersWhoRevealed: percentDelta(
+        contactActivity.uniqueRecruitersWhoRevealed,
+        priorContactActivity.uniqueRecruitersWhoRevealed
+      ),
+      candidateContacted: percentDelta(
+        contactActivity.candidateContacted.totalEvents,
+        priorContactActivity.candidateContacted.totalEvents
+      ),
     },
   };
 }

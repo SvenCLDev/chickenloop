@@ -16,6 +16,7 @@ import {
   formatExperienceLevel,
 } from '@/lib/talentNetwork/preferenceLabels';
 import { getDisplayHeadline } from '@/lib/talentNetwork/profileHeadline';
+import { reportContactClickBeacon } from '@/lib/contactClickBeacon';
 
 interface CV {
   _id: string;
@@ -24,6 +25,9 @@ interface CV {
   email?: string;
   phone?: string;
   address?: string;
+  /** Presence flags from API — values omitted until reveal. */
+  hasEmail?: boolean;
+  hasPhone?: boolean;
   summary?: string;
   experience: Array<{
     company: string;
@@ -51,7 +55,7 @@ interface CV {
   jobSeeker: {
     _id: string;
     name: string;
-    email: string;
+    email?: string;
   };
   createdAt: string;
   updatedAt?: string;
@@ -88,6 +92,12 @@ function CVDetailContent() {
   const [showContactSuccessModal, setShowContactSuccessModal] = useState(false);
   const [profileLocked, setProfileLocked] = useState(false);
   const [lockedMessage, setLockedMessage] = useState('');
+  const [revealedEmail, setRevealedEmail] = useState<string | null>(null);
+  const [revealedPhone, setRevealedPhone] = useState<string | null>(null);
+  const [revealingEmail, setRevealingEmail] = useState(false);
+  const [revealingPhone, setRevealingPhone] = useState(false);
+  const [revealError, setRevealError] = useState('');
+  const [copyFeedback, setCopyFeedback] = useState('');
   const isRecruiterUser = user?.role === 'recruiter' || user?.role === 'admin';
   const isJobSeekerUser = user?.role === 'job-seeker';
 
@@ -190,6 +200,50 @@ function CVDetailContent() {
 
   const handleJobSelect = (jobId: string) => {
     handleContactCandidate(jobId);
+  };
+
+  const handleRevealContact = async (field: 'email' | 'phone') => {
+    if (!cvId || !isRecruiterUser) return;
+    setRevealError('');
+    if (field === 'email') setRevealingEmail(true);
+    else setRevealingPhone(true);
+    try {
+      const data = await candidatesApi.revealContact(cvId, field);
+      if (field === 'email' && typeof data?.value === 'string') {
+        setRevealedEmail(data.value);
+      }
+      if (field === 'phone' && typeof data?.value === 'string') {
+        setRevealedPhone(data.value);
+      }
+    } catch (err: unknown) {
+      setRevealError(
+        err instanceof Error ? err.message : 'Unable to reveal contact details'
+      );
+    } finally {
+      if (field === 'email') setRevealingEmail(false);
+      else setRevealingPhone(false);
+    }
+  };
+
+  const copyToClipboard = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyFeedback(`${label} copied`);
+      setTimeout(() => setCopyFeedback(''), 2000);
+    } catch {
+      setCopyFeedback('Copy failed');
+      setTimeout(() => setCopyFeedback(''), 2000);
+    }
+  };
+
+  const handleMailtoClick = () => {
+    if (!cvId || !revealedEmail) return;
+    reportContactClickBeacon(cvId, 'email');
+  };
+
+  const handleTelClick = () => {
+    if (!cvId || !revealedPhone) return;
+    reportContactClickBeacon(cvId, 'phone');
   };
 
   const checkFavouriteStatus = async () => {
@@ -584,9 +638,23 @@ function CVDetailContent() {
             <h2 className="text-2xl font-bold text-gray-900 mb-4">Personal Information</h2>
             {isJobSeekerUser && (
               <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-md px-3 py-2 mb-4">
-                Contact details are hidden from other instructors. Recruiters see email and phone when
-                the profile is published.
+                Contact details are hidden from other instructors. When your profile is published,
+                recruiters may reveal email and phone; that access may be logged for platform
+                security and product analytics.
               </p>
+            )}
+            {isRecruiterUser && (
+              <p className="text-sm text-gray-600 mb-4">
+                Revealing contact details is an explicit action and may be recorded for platform
+                security and product analytics. A reveal or link click does not confirm that a
+                message was sent or a call was completed.
+              </p>
+            )}
+            {revealError && (
+              <p className="text-sm text-red-700 mb-3">{revealError}</p>
+            )}
+            {copyFeedback && (
+              <p className="text-sm text-emerald-700 mb-3">{copyFeedback}</p>
             )}
             <div className="grid md:grid-cols-2 gap-4">
               <div>
@@ -597,11 +665,73 @@ function CVDetailContent() {
                 <>
                   <div>
                     <p className="text-sm font-medium text-gray-500">Email</p>
-                    <p className="text-lg text-gray-900">{cv.email || '-'}</p>
+                    {revealedEmail ? (
+                      <div className="mt-1 space-y-2">
+                        <p className="text-lg text-gray-900 break-all">{revealedEmail}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(revealedEmail, 'Email')}
+                            className="text-sm px-3 py-1 rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
+                          >
+                            Copy
+                          </button>
+                          <a
+                            href={`mailto:${revealedEmail}`}
+                            onClick={handleMailtoClick}
+                            className="text-sm px-3 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700"
+                          >
+                            Email
+                          </a>
+                        </div>
+                      </div>
+                    ) : cv.hasEmail === false ? (
+                      <p className="text-lg text-gray-500">Not available</p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevealContact('email')}
+                        disabled={revealingEmail}
+                        className="mt-1 text-sm px-3 py-2 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
+                      >
+                        {revealingEmail ? 'Revealing…' : 'Reveal email'}
+                      </button>
+                    )}
                   </div>
                   <div>
                     <p className="text-sm font-medium text-gray-500">Phone</p>
-                    <p className="text-lg text-gray-900">{cv.phone || '-'}</p>
+                    {revealedPhone ? (
+                      <div className="mt-1 space-y-2">
+                        <p className="text-lg text-gray-900">{revealedPhone}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(revealedPhone, 'Phone')}
+                            className="text-sm px-3 py-1 rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
+                          >
+                            Copy
+                          </button>
+                          <a
+                            href={`tel:${revealedPhone}`}
+                            onClick={handleTelClick}
+                            className="text-sm px-3 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700"
+                          >
+                            Call
+                          </a>
+                        </div>
+                      </div>
+                    ) : cv.hasPhone === false ? (
+                      <p className="text-lg text-gray-500">Not available</p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevealContact('phone')}
+                        disabled={revealingPhone}
+                        className="mt-1 text-sm px-3 py-2 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
+                      >
+                        {revealingPhone ? 'Revealing…' : 'Reveal phone'}
+                      </button>
+                    )}
                   </div>
                   <div>
                     <p className="text-sm font-medium text-gray-500">Address</p>

@@ -49,9 +49,9 @@ describe('mapCvDocumentToCandidateListItem', () => {
     expect(item.jobSeeker).toEqual({
       _id: 'user1',
       name: 'Casey Rider',
-      email: 'casey@example.com',
       lastOnline: '2026-03-01T10:00:00.000Z',
       updatedAt: '2026-03-01T09:00:00.000Z',
     });
+    expect(item.jobSeeker).not.toHaveProperty('email');
   });
 });
