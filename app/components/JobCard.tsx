@@ -1,3 +1,5 @@
+'use client';
+
 import Link from 'next/link';
 import { getCountryNameFromCode } from '@/lib/countryUtils';
 import { getJobUrl } from '@/lib/jobSlug';
