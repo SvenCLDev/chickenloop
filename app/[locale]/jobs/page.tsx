@@ -1,8 +1,13 @@
+import Link from 'next/link';
 import Navbar from '@/app/components/Navbar';
 import PageHeaderMarketingBanner from '@/components/marketing/PageHeaderMarketingBanner';
 import JobList from './JobList';
 import { getJobs, type JobListFilters } from '@/lib/jobs';
 import type { Metadata } from 'next';
+import {
+  kitesurfingJobsLandingAbsoluteUrl,
+  shouldCanonicalizeJobsListingToKitesurfingLanding,
+} from '@/lib/seo/jobsListingCanonical';
 
 const JOBS_PER_PAGE = 20;
 
@@ -79,11 +84,26 @@ export default async function JobsPage({
           Latest Jobs
         </h1>
         <p className="text-sm text-gray-600 mb-6">
-          <a href="/insights" className="text-blue-600 hover:underline">
+          <Link href="/insights" className="text-blue-600 hover:underline">
             Job market insights
-          </a>
+          </Link>
           {' — live counts by country, sport, and role type.'}
         </p>
+        {shouldCanonicalizeJobsListingToKitesurfingLanding({
+          filters: initialFilters,
+          pageParam: resolvedParams.page,
+        }) && (
+          <p className="text-sm text-gray-600 mb-6">
+            Looking for a guide to kitesurfing careers?{' '}
+            <Link
+              href="/jobs/kitesurfing-jobs"
+              className="text-blue-600 hover:underline font-medium"
+            >
+              Read our kitesurfing jobs overview
+            </Link>
+            .
+          </p>
+        )}
         <JobList
           initialJobs={initialJobs}
           initialCountries={availableCountries}
@@ -133,6 +153,19 @@ export async function generateMetadata({
     activity: readStringParam(resolvedParams.activity),
     language: readStringParam(resolvedParams.language),
   };
+
+  if (
+    shouldCanonicalizeJobsListingToKitesurfingLanding({
+      filters,
+      pageParam: resolvedParams.page,
+    })
+  ) {
+    return {
+      alternates: {
+        canonical: kitesurfingJobsLandingAbsoluteUrl(),
+      },
+    };
+  }
 
   const params = new URLSearchParams();
   params.set('page', String(page));

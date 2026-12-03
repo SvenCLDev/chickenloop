@@ -93,12 +93,22 @@ export default function InsightPageContent({ config, stats, answer }: Props) {
           <p className="text-gray-600 mb-4">
             These numbers come from published jobs on Chickenloop. Browse current openings to apply.
           </p>
-          <Link
-            href={buildJobsFilterHref(buildDefaultFilter(config))}
-            className="inline-block px-5 py-2.5 bg-blue-600 text-white rounded-md hover:bg-blue-700 font-medium"
-          >
-            View matching jobs →
-          </Link>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              href={buildJobsFilterHref(buildDefaultFilter(config))}
+              className="inline-block px-5 py-2.5 bg-blue-600 text-white rounded-md hover:bg-blue-700 font-medium"
+            >
+              View matching jobs →
+            </Link>
+            {config.slug === 'kitesurfing-jobs-by-country' && (
+              <Link
+                href="/jobs/kitesurfing-jobs"
+                className="inline-block px-5 py-2.5 bg-white text-blue-700 border border-blue-200 rounded-md hover:bg-blue-50 font-medium"
+              >
+                Kitesurfing jobs guide →
+              </Link>
+            )}
+          </div>
         </section>
 
         <section className="mt-8 text-sm text-gray-600">

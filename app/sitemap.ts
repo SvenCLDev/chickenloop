@@ -23,6 +23,16 @@ function withLocales(path: string): MetadataRoute.Sitemap {
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = getSiteUrl();
 
+  // English-only SEO landings (omit de/es until translated).
+  const englishSeoLandings: MetadataRoute.Sitemap = [
+    {
+      url: `${baseUrl}/en/jobs/kitesurfing-jobs`,
+      lastModified: new Date(),
+      changeFrequency: 'daily',
+      priority: 0.9,
+    },
+  ];
+
   const staticPages: MetadataRoute.Sitemap = [
     ...withLocales('/'),
     ...withLocales('/jobs'),
@@ -32,6 +42,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...withLocales('/insights'),
     ...withLocales('/login'),
     ...withLocales('/register'),
+    ...englishSeoLandings,
   ].map((entry) => {
     // Preserve intended priorities for primary pages
     const path = entry.url.replace(baseUrl, '');
