@@ -22,6 +22,13 @@ import {
   getJobRefreshCooldownMessage,
   getJobRefreshDaysRemaining,
 } from '@/lib/jobRefresh';
+import {
+  formatJobExpiryDate,
+  getJobConfirmUiStatus,
+  getJobConfirmUiStatusLabel,
+  shouldShowConfirmJobButton,
+} from '@/lib/jobs/jobConfirmStatus';
+import { getEffectiveExpiry } from '@/lib/jobs/jobValidity';
 import type { SurveyDefinition } from '@/lib/surveys';
 
 interface Job {
@@ -39,6 +46,11 @@ interface Job {
   visitCount?: number;
   lastRecruiterEditAt?: string | null;
   lastRefreshedAt?: string | null;
+  datePosted?: string | null;
+  validThrough?: string | null;
+  closesAt?: string | null;
+  lastConfirmedAt?: string | null;
+  expiredAt?: string | null;
   createdAt: string;
 }
 
@@ -311,7 +323,7 @@ function RecruiterDashboardClient() {
       // Reload jobs to ensure we have the latest state from the server
       await loadJobs();
     } catch (err: any) {
-      alert(err.message || 'Failed to update job');
+      showToast(err.message || 'Failed to update job', 'error');
     }
   };
 
@@ -342,6 +354,23 @@ function RecruiterDashboardClient() {
       showToast('Job refreshed');
     } catch (err: any) {
       showToast(err?.message || 'Failed to refresh job', 'error');
+    }
+  };
+
+  const handleConfirmJob = async (id: string) => {
+    try {
+      const response = await fetch(`/api/recruiter/jobs/${id}/confirm`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to confirm job');
+      }
+      await loadJobs();
+      showToast('Job confirmed — validity extended by 90 days');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Failed to confirm job', 'error');
     }
   };
 
@@ -552,6 +581,9 @@ function RecruiterDashboardClient() {
                         Posted
                       </th>
                       <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        Validity
+                      </th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                         Visits
                       </th>
                       <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -575,6 +607,23 @@ function RecruiterDashboardClient() {
                             }
                           })()
                         : null;
+                      const validityStatus = getJobConfirmUiStatus(job);
+                      const validityLabel = getJobConfirmUiStatusLabel(validityStatus);
+                      const effectiveExpiry = getEffectiveExpiry({
+                        validThrough: job.validThrough,
+                        closesAt: job.closesAt,
+                      });
+                      const expiryLabel = formatJobExpiryDate(effectiveExpiry);
+                      const closesAtLabel = formatJobExpiryDate(job.closesAt);
+                      const showConfirm = shouldShowConfirmJobButton(validityStatus);
+                      const statusClass =
+                        validityStatus === 'active'
+                          ? 'bg-green-50 text-green-800'
+                          : validityStatus === 'expiring_soon'
+                            ? 'bg-amber-50 text-amber-900'
+                            : validityStatus === 'confirmation_required'
+                              ? 'bg-orange-50 text-orange-900'
+                              : 'bg-gray-100 text-gray-700';
                       return (
                       <tr key={job._id}>
                         <td className="w-[10rem] max-w-[10rem] px-6 py-4 text-sm font-medium text-gray-900">
@@ -590,7 +639,22 @@ function RecruiterDashboardClient() {
                           {job.city}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {new Date(job.createdAt).toLocaleDateString()}
+                          {new Date(job.datePosted || job.createdAt).toLocaleDateString()}
+                        </td>
+                        <td className="px-6 py-4 text-sm text-gray-700">
+                          <div className="space-y-1 min-w-[9rem]">
+                            <span
+                              className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${statusClass}`}
+                            >
+                              {validityLabel}
+                            </span>
+                            <p className="text-xs text-gray-500">
+                              {expiryLabel ? `Expires ${expiryLabel}` : 'No expiry set'}
+                            </p>
+                            {closesAtLabel ? (
+                              <p className="text-xs text-gray-500">Closes {closesAtLabel}</p>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                           {job.visitCount || 0}
@@ -625,6 +689,16 @@ function RecruiterDashboardClient() {
                             >
                               🔄 Refresh Job
                             </button>
+                            {showConfirm ? (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmJob(job._id)}
+                                title="Confirm this vacancy is still open. Extends validity by 90 days without changing the original posting date."
+                                className="inline-flex items-center gap-1 rounded-md border border-teal-300 bg-white px-3 py-1.5 font-medium text-sm text-teal-800 hover:bg-teal-50"
+                              >
+                                Confirm Job
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => handleTogglePublish(job._id, job.published === true)}

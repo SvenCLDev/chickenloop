@@ -15,6 +15,10 @@ import { sanitizeJobDescription } from '@/lib/sanitizeJobDescription';
 import { geocodeJobLocation } from '@/lib/geocodeJobLocation';
 import { revalidateJobPages } from '@/lib/revalidateJobs';
 import { computeTalentMatchEmailDueAt } from '@/lib/talentMatchEmailSchedule';
+import {
+  buildPublishStatePatch,
+  parseOptionalDate,
+} from '@/lib/jobs/jobValidity';
 import mongoose from 'mongoose';
 
 // Safeguard: Reject if request looks like a Stripe redirect (must not mutate jobs)
@@ -172,14 +176,23 @@ export async function PUT(
     }
     
     // Safeguard: Reject requests that include system-managed date fields
-    if (requestBody.datePosted !== undefined || requestBody.validThrough !== undefined) {
+    if (
+      requestBody.datePosted !== undefined ||
+      requestBody.validThrough !== undefined ||
+      requestBody.lastConfirmedAt !== undefined ||
+      requestBody.lastConfirmedBy !== undefined ||
+      requestBody.expiredAt !== undefined
+    ) {
       return NextResponse.json(
-        { error: 'The `datePosted` and `validThrough` fields are system-managed and cannot be set manually.' },
+        {
+          error:
+            'The `datePosted`, `validThrough`, confirmation and expiry fields are system-managed and cannot be set manually.',
+        },
         { status: 400 }
       );
     }
 
-    const { title, companyId: companyIdFromBody, company: companyFromBody, city, country, salary, type, experienceLevel: experienceLevelFromBody, languages, qualifications, sports, occupationalAreas, pictures, heroImageUrl, published, featured, applyViaATS, applyByEmail, applyByWebsite, applyByWhatsApp, applicationEmail, applicationWebsite, applicationWhatsApp } = requestBody;
+    const { title, companyId: companyIdFromBody, company: companyFromBody, city, country, salary, type, experienceLevel: experienceLevelFromBody, languages, qualifications, sports, occupationalAreas, pictures, heroImageUrl, published, featured, applyViaATS, applyByEmail, applyByWebsite, applyByWhatsApp, applicationEmail, applicationWebsite, applicationWhatsApp, closesAt: closesAtBody } = requestBody;
     // Read description explicitly so it's always applied when present (required for HTML sanitization)
     const description = requestBody.description;
 
@@ -300,57 +313,39 @@ export async function PUT(
       job.pictures = pictures || [];
     }
     
+    // Optional recruiter-defined closing date (does not change datePosted / validThrough)
+    if (closesAtBody !== undefined) {
+      if (closesAtBody === null || closesAtBody === '') {
+        jobDoc.closesAt = null;
+      } else {
+        const parsedClosesAt = parseOptionalDate(closesAtBody);
+        if (!parsedClosesAt) {
+          return NextResponse.json({ error: 'Invalid closesAt date' }, { status: 400 });
+        }
+        jobDoc.closesAt = parsedClosesAt;
+      }
+    }
+
     // Update published flag (recruiters can publish/unpublish their own jobs)
-    // System-managed date fields: datePosted and validThrough
+    // System-managed: datePosted, validThrough — use shared publish transition helper
     const wasPublished = job.published === true;
     const hadDatePosted = !!job.datePosted;
     if (published !== undefined) {
-      job.published = published === true;
-      
-      // Handle system-managed date fields when publishing status changes
-      const isBeingPublished = published === true;
-      
-      if (isBeingPublished && !wasPublished) {
-        // Job is being published for the first time
-        if (!job.datePosted) {
-          // Set datePosted to now (first time publishing)
-          job.datePosted = new Date();
-          // Set validThrough to datePosted + 90 days
-          const validThroughDate = new Date(job.datePosted);
-          validThroughDate.setDate(validThroughDate.getDate() + 90);
-          jobDoc.validThrough = validThroughDate;
-        } else {
-          // Job was previously published, being republished
-          // Keep existing datePosted, but ensure validThrough exists
-          if (!jobDoc.validThrough) {
-            const validThroughDate = new Date(job.datePosted);
-            validThroughDate.setDate(validThroughDate.getDate() + 90);
-            jobDoc.validThrough = validThroughDate;
-          }
-        }
-      } else if (isBeingPublished && wasPublished) {
-        // Job remains published - ensure datePosted and validThrough exist (backward compatibility)
-        if (!job.datePosted) {
-          // Use createdAt as fallback for existing published jobs
-          job.datePosted = job.createdAt || new Date();
-        }
-        if (!jobDoc.validThrough) {
-          const validThroughDate = new Date(job.datePosted);
-          validThroughDate.setDate(validThroughDate.getDate() + 90);
-          jobDoc.validThrough = validThroughDate;
-        }
+      const transition = buildPublishStatePatch({
+        wasPublished,
+        wantPublished: published === true,
+        datePosted: job.datePosted,
+        validThrough: jobDoc.validThrough,
+        closesAt: jobDoc.closesAt,
+        createdAt: job.createdAt,
+      });
+      if (!transition.ok) {
+        return NextResponse.json(
+          { error: transition.error, code: transition.code },
+          { status: 400 }
+        );
       }
-      // If being unpublished, we don't change datePosted or validThrough
-    } else if (wasPublished) {
-      // Job is already published, ensure datePosted and validThrough exist (backward compatibility)
-      if (!job.datePosted) {
-        job.datePosted = job.createdAt || new Date();
-      }
-      if (!jobDoc.validThrough) {
-        const validThroughDate = new Date(job.datePosted);
-        validThroughDate.setDate(validThroughDate.getDate() + 90);
-        jobDoc.validThrough = validThroughDate;
-      }
+      Object.assign(jobDoc, transition.patch);
     }
     
     // Featured flag can only be updated by admins, ignore if sent by recruiters

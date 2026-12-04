@@ -70,6 +70,10 @@ export interface IJob extends Document {
 
   spam?: (typeof SPAM_FLAGS)[number];
   published?: boolean;
+  /** draft | published — keep in sync with `published` on publish/unpublish toggles */
+  status?: JobStatus;
+  /** Set on first publish (create path); not always updated on later toggles */
+  publishedAt?: Date | null;
   featured?: boolean;
   featuredUntil?: Date | null;
 
@@ -91,6 +95,30 @@ export interface IJob extends Document {
   applicationWhatsApp?: string;
 
   datePosted?: Date;
+
+  /**
+   * End of the current 90-day validity window (first publish or last confirmation + 90d).
+   * Optional on legacy records that predate Phase 1 — do not default in schema.
+   */
+  validThrough?: Date | null;
+
+  /** Optional recruiter-defined closing date; effective expiry is min(validThrough, closesAt). */
+  closesAt?: Date | null;
+
+  /** Last explicit recruiter confirmation (extends validity). */
+  lastConfirmedAt?: Date | null;
+
+  /** User who confirmed (authenticated dashboard confirm). */
+  lastConfirmedBy?: mongoose.Types.ObjectId | null;
+
+  /** When the system unmarked the job as expired (auto-expiry; Phase 2+). */
+  expiredAt?: Date | null;
+
+  /**
+   * JobConfirmToken document _id that last successfully extended validity via email.
+   * Used for idempotent retries after crash — never stores the raw token.
+   */
+  lastEmailConfirmTokenId?: mongoose.Types.ObjectId | null;
 
   legacySlug?: string;
 
@@ -276,6 +304,36 @@ const JobSchema: Schema = new Schema(
 
     datePosted: Date,
 
+    // No default: legacy jobs must remain without validThrough until campaign backfill
+    validThrough: {
+      type: Date,
+      default: undefined,
+    },
+    closesAt: {
+      type: Date,
+      default: null,
+    },
+    lastConfirmedAt: {
+      type: Date,
+      default: null,
+    },
+    lastConfirmedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    expiredAt: {
+      type: Date,
+      default: null,
+    },
+
+    lastEmailConfirmTokenId: {
+      type: Schema.Types.ObjectId,
+      ref: 'JobConfirmToken',
+      default: null,
+      index: true,
+    },
+
     instagramPostId: {
       type: String,
       default: null,
@@ -350,6 +408,9 @@ JobSchema.index({ lastRecruiterEditAt: -1 });
 JobSchema.index({ featured: 1 });
 JobSchema.index({ featuredUntil: 1 });
 JobSchema.index({ 'legacy.legacySlug': 1 });
+JobSchema.index({ validThrough: 1 });
+JobSchema.index({ closesAt: 1 });
+JobSchema.index({ expiredAt: 1 });
 
 const Job =
   (mongoose.models.Job as Model<IJob>) ||

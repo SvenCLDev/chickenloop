@@ -23,6 +23,10 @@ import {
 } from '@/lib/email/sendJobPostedConfirmation';
 import { revalidateJobPages } from '@/lib/revalidateJobs';
 import { computeTalentMatchEmailDueAt } from '@/lib/talentMatchEmailSchedule';
+import {
+  calculateValidityEnd,
+  parseOptionalDate,
+} from '@/lib/jobs/jobValidity';
 
 // GET - Get all jobs (accessible to all users, including anonymous)
 export async function GET(request: NextRequest) {
@@ -802,9 +806,18 @@ export async function POST(request: NextRequest) {
     }
     
     // Safeguard: Reject requests that include system-managed date fields
-    if (requestBody.datePosted !== undefined || requestBody.validThrough !== undefined) {
+    if (
+      requestBody.datePosted !== undefined ||
+      requestBody.validThrough !== undefined ||
+      requestBody.lastConfirmedAt !== undefined ||
+      requestBody.lastConfirmedBy !== undefined ||
+      requestBody.expiredAt !== undefined
+    ) {
       return NextResponse.json(
-        { error: 'The `datePosted` and `validThrough` fields are system-managed and cannot be set manually.' },
+        {
+          error:
+            'The `datePosted`, `validThrough`, confirmation and expiry fields are system-managed and cannot be set manually.',
+        },
         { status: 400 }
       );
     }
@@ -833,6 +846,7 @@ export async function POST(request: NextRequest) {
       recruiterId: recruiterIdBody,
       status: statusBody,
       experienceLevel: experienceLevelFromBody,
+      closesAt: closesAtBody,
     } = requestBody;
 
     // Validate required fields - check for empty strings and whitespace
@@ -964,8 +978,21 @@ export async function POST(request: NextRequest) {
     const createdByAdmin = user.role === 'admin';
 
     const now = new Date();
-    const validThroughDate = new Date(now);
-    validThroughDate.setDate(validThroughDate.getDate() + 90);
+    let closesAt: Date | null | undefined = undefined;
+    if (closesAtBody !== undefined) {
+      if (closesAtBody === null || closesAtBody === '') {
+        closesAt = null;
+      } else {
+        const parsedClosesAt = parseOptionalDate(closesAtBody);
+        if (!parsedClosesAt) {
+          return NextResponse.json(
+            { error: 'Invalid closesAt date' },
+            { status: 400 }
+          );
+        }
+        closesAt = parsedClosesAt;
+      }
+    }
 
     const job = await Job.create({
       title,
@@ -995,7 +1022,9 @@ export async function POST(request: NextRequest) {
       published: isPublished,
       publishedAt: isPublished ? now : null,
       datePosted: isPublished ? now : undefined,
-      validThrough: isPublished ? validThroughDate : undefined,
+      // Only set on first publish; omit for drafts so legacy-equivalent drafts stay unset
+      ...(isPublished ? { validThrough: calculateValidityEnd(now) } : {}),
+      ...(closesAt !== undefined ? { closesAt } : {}),
       lastRecruiterEditAt: now,
       talentMatchEmailDueAt: isPublished ? computeTalentMatchEmailDueAt(now) : null,
       createdByAdmin,
