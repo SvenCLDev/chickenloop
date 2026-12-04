@@ -6,6 +6,7 @@ import { getCountryCentroid } from '@/lib/countryCentroids';
 import { getJobUrl } from '@/lib/jobSlug';
 import { getCompanyUrl } from '@/lib/companySlug';
 import { CachePresets } from '@/lib/cache';
+import { andWithEnforcedPubliclyActiveJobFilter } from '@/lib/jobs/jobValidity';
 
 export interface MapPoint {
   id: string;
@@ -25,8 +26,16 @@ export async function GET() {
   try {
     await connectDB();
 
+    const now = new Date();
+    // Jobs: apply Phase 3B.2 eligibility when JOB_EXPIRY_ENFORCE is on (Mongo-level).
+    // Companies are not filtered by job expiry — company markers stay on the map.
+    const jobMatch = andWithEnforcedPubliclyActiveJobFilter(
+      { published: { $ne: false } },
+      now,
+    );
+
     const [jobs, companies] = await Promise.all([
-      Job.find({ published: { $ne: false } })
+      Job.find(jobMatch)
         .select('_id title city country coordinates')
         .lean(),
       Company.find({})

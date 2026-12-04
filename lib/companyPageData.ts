@@ -3,6 +3,7 @@ import connectDB from '@/lib/db';
 import Company from '@/models/Company';
 import Job from '@/models/Job';
 import { generateSlug, generateCountrySlug, getCountryValuesForSlug } from '@/lib/jobSlug';
+import { andWithEnforcedPubliclyActiveJobFilter } from '@/lib/jobs/jobValidity';
 
 export interface CompanyPageData {
   id: string;
@@ -71,10 +72,17 @@ export async function getCompanyById(id: string): Promise<CompanyPageData | null
 export async function getCompanyJobs(companyId: string) {
   try {
     const companyOid = new mongoose.Types.ObjectId(companyId);
-    const jobs = await Job.find({
-      companyId: companyOid,
-      published: { $ne: false },
-    })
+    const now = new Date();
+    // When JOB_EXPIRY_ENFORCE is on, wrap with publicly-active (grandfather) filter.
+    // Company profile loading is separate — companies stay visible with an empty job list.
+    const jobQuery = andWithEnforcedPubliclyActiveJobFilter(
+      {
+        companyId: companyOid,
+        published: { $ne: false },
+      },
+      now,
+    );
+    const jobs = await Job.find(jobQuery)
       .select('_id title city country companyId')
       .lean();
 

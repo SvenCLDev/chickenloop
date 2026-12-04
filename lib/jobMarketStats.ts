@@ -4,6 +4,7 @@ import connectDB from '@/lib/db';
 import Job from '@/models/Job';
 import { getCountryNameFromCode } from '@/lib/countryUtils';
 import { JOB_CATEGORIES } from '@/lib/jobCategories';
+import { andWithEnforcedPubliclyActiveJobFilter } from '@/lib/jobs/jobValidity';
 
 const PUBLISHED_FILTER = { published: { $ne: false } };
 
@@ -64,7 +65,15 @@ function formatEmploymentType(type: string): string {
     .join(' ');
 }
 
-function buildMatchFilter(filter?: JobMarketFilter): Record<string, unknown> {
+/**
+ * Current-market match predicate for public job-market statistics.
+ * When `JOB_EXPIRY_ENFORCE` is off: published `$ne: false` (+ optional filters).
+ * When on: wraps with grandfather publicly-active filter (preserves nested filters via outer `$and`).
+ */
+export function buildJobMarketMatchFilter(
+  filter?: JobMarketFilter,
+  now: Date = new Date(),
+): Record<string, unknown> {
   const match: Record<string, unknown> = { ...PUBLISHED_FILTER };
   if (filter?.country) {
     match.country = filter.country.trim().toUpperCase();
@@ -75,13 +84,19 @@ function buildMatchFilter(filter?: JobMarketFilter): Record<string, unknown> {
   if (filter?.category) {
     match.occupationalAreas = filter.category;
   }
-  return match;
+  return andWithEnforcedPubliclyActiveJobFilter(match, now);
 }
 
-async function countNewJobs(since: Date, filter?: JobMarketFilter): Promise<number> {
+async function countNewJobs(
+  since: Date,
+  filter: JobMarketFilter | undefined,
+  now: Date,
+): Promise<number> {
   await connectDB();
+  // Preserve existing semantics: "new" windows are relative activity dates among
+  // currently eligible published jobs — not a separate historical archive series.
   const match = {
-    ...buildMatchFilter(filter),
+    ...buildJobMarketMatchFilter(filter, now),
     $or: [
       { createdAt: { $gte: since } },
       { datePosted: { $gte: since } },
@@ -91,10 +106,18 @@ async function countNewJobs(since: Date, filter?: JobMarketFilter): Promise<numb
   return Job.countDocuments(match);
 }
 
-async function groupByCountry(filter?: JobMarketFilter): Promise<CountryCountRow[]> {
+async function groupByCountry(
+  filter: JobMarketFilter | undefined,
+  now: Date,
+): Promise<CountryCountRow[]> {
   await connectDB();
   const rows = await Job.aggregate([
-    { $match: { ...buildMatchFilter(filter), country: { $exists: true, $nin: [null, ''] } } },
+    {
+      $match: {
+        ...buildJobMarketMatchFilter(filter, now),
+        country: { $exists: true, $nin: [null, ''] },
+      },
+    },
     { $group: { _id: '$country', count: { $sum: 1 } } },
     { $sort: { count: -1 } },
   ]);
@@ -107,12 +130,13 @@ async function groupByCountry(filter?: JobMarketFilter): Promise<CountryCountRow
 
 async function groupByField(
   field: 'sports' | 'occupationalAreas',
-  filter?: JobMarketFilter,
+  filter: JobMarketFilter | undefined,
+  now: Date,
   labelMap?: Record<string, string>,
 ): Promise<CountRow[]> {
   await connectDB();
   const rows = await Job.aggregate([
-    { $match: buildMatchFilter(filter) },
+    { $match: buildJobMarketMatchFilter(filter, now) },
     { $unwind: `$${field}` },
     { $group: { _id: `$${field}`, count: { $sum: 1 } } },
     { $sort: { count: -1 } },
@@ -124,10 +148,18 @@ async function groupByField(
   }));
 }
 
-async function groupByEmploymentType(filter?: JobMarketFilter): Promise<CountRow[]> {
+async function groupByEmploymentType(
+  filter: JobMarketFilter | undefined,
+  now: Date,
+): Promise<CountRow[]> {
   await connectDB();
   const rows = await Job.aggregate([
-    { $match: { ...buildMatchFilter(filter), type: { $exists: true, $nin: [null, ''] } } },
+    {
+      $match: {
+        ...buildJobMarketMatchFilter(filter, now),
+        type: { $exists: true, $nin: [null, ''] },
+      },
+    },
     { $group: { _id: '$type', count: { $sum: 1 } } },
     { $sort: { count: -1 } },
   ]);
@@ -138,12 +170,16 @@ async function groupByEmploymentType(filter?: JobMarketFilter): Promise<CountRow
   }));
 }
 
-async function groupTopCities(filter?: JobMarketFilter, limit = 20): Promise<CityCountRow[]> {
+async function groupTopCities(
+  filter: JobMarketFilter | undefined,
+  now: Date,
+  limit = 20,
+): Promise<CityCountRow[]> {
   await connectDB();
   const rows = await Job.aggregate([
     {
       $match: {
-        ...buildMatchFilter(filter),
+        ...buildJobMarketMatchFilter(filter, now),
         city: { $exists: true, $nin: [null, ''] },
         country: { $exists: true, $nin: [null, ''] },
       },
@@ -160,12 +196,15 @@ async function groupTopCities(filter?: JobMarketFilter, limit = 20): Promise<Cit
   }));
 }
 
-async function groupCompaniesByCountry(filter?: JobMarketFilter): Promise<CountryCountRow[]> {
+async function groupCompaniesByCountry(
+  filter: JobMarketFilter | undefined,
+  now: Date,
+): Promise<CountryCountRow[]> {
   await connectDB();
   const rows = await Job.aggregate([
     {
       $match: {
-        ...buildMatchFilter(filter),
+        ...buildJobMarketMatchFilter(filter, now),
         country: { $exists: true, $nin: [null, ''] },
         companyId: { $exists: true, $ne: null },
       },
@@ -186,7 +225,7 @@ export async function getJobMarketStats(filter?: JobMarketFilter): Promise<JobMa
   const now = new Date();
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const match = buildMatchFilter(filter);
+  const match = buildJobMarketMatchFilter(filter, now);
 
   const [
     totalPublishedJobs,
@@ -205,14 +244,14 @@ export async function getJobMarketStats(filter?: JobMarketFilter): Promise<JobMa
       ...match,
       featuredUntil: { $gte: now },
     }),
-    countNewJobs(sevenDaysAgo, filter),
-    countNewJobs(thirtyDaysAgo, filter),
-    groupByCountry(filter),
-    groupByField('sports', filter, undefined),
-    groupByField('occupationalAreas', filter, CATEGORY_LABELS),
-    groupByEmploymentType(filter),
-    groupTopCities(filter),
-    groupCompaniesByCountry(filter),
+    countNewJobs(sevenDaysAgo, filter, now),
+    countNewJobs(thirtyDaysAgo, filter, now),
+    groupByCountry(filter, now),
+    groupByField('sports', filter, now, undefined),
+    groupByField('occupationalAreas', filter, now, CATEGORY_LABELS),
+    groupByEmploymentType(filter, now),
+    groupTopCities(filter, now),
+    groupCompaniesByCountry(filter, now),
   ]);
 
   return {
@@ -232,7 +271,8 @@ export async function getJobMarketStats(filter?: JobMarketFilter): Promise<JobMa
 
 export async function getFilteredJobCount(filter: JobMarketFilter): Promise<number> {
   await connectDB();
-  return Job.countDocuments(buildMatchFilter(filter));
+  const now = new Date();
+  return Job.countDocuments(buildJobMarketMatchFilter(filter, now));
 }
 
 export async function getCountryJobStats(countryCode: string): Promise<JobMarketStats> {

@@ -3,7 +3,8 @@
  * UTC-based date arithmetic; no DB side effects.
  *
  * Phase 3A adds publicly-active predicates and a Mongo filter builder.
- * Phase 3B.1 wires listing paths behind `JOB_EXPIRY_ENFORCE` (default off).
+ * Phase 3B.1–3B.2 wire listing, discovery, and public stats paths behind
+ * `JOB_EXPIRY_ENFORCE` (default off).
  */
 
 export const JOB_VALIDITY_DAYS = 90;
@@ -284,8 +285,9 @@ export function buildPublishStatePatch(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3A/3B.1 — public eligibility helpers, integrated into shared job-listing
-// queries and selected listing API paths behind JOB_EXPIRY_ENFORCE (default off).
+// Phase 3A/3B — public eligibility helpers, integrated into shared listings,
+// category/company/map discovery, and job-market stats behind JOB_EXPIRY_ENFORCE
+// (default off).
 // ---------------------------------------------------------------------------
 
 /**
