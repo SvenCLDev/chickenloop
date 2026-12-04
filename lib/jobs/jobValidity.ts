@@ -1,10 +1,16 @@
 /**
- * Job validity / expiry helpers (Phase 1).
+ * Job validity / expiry helpers (Phase 1 + Phase 3A eligibility).
  * UTC-based date arithmetic; no DB side effects.
+ *
+ * Phase 3A adds publicly-active predicates and a Mongo filter builder.
+ * Phase 3B.1 wires listing paths behind `JOB_EXPIRY_ENFORCE` (default off).
  */
 
 export const JOB_VALIDITY_DAYS = 90;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/** Env flag for Phase 3B+ query-time enforcement. Default off when unset/invalid. */
+export const JOB_EXPIRY_ENFORCE_ENV = 'JOB_EXPIRY_ENFORCE';
 
 export type JobValidityFields = {
   validThrough?: Date | string | null;
@@ -12,6 +18,17 @@ export type JobValidityFields = {
   datePosted?: Date | string | null;
   published?: boolean | null;
   expiredAt?: Date | string | null;
+};
+
+/**
+ * Legacy missing-`validThrough` policy for public eligibility.
+ * - grandfather: missing/null validThrough does not itself make a job inactive (temporary).
+ * - strict: validThrough must be present and strictly after `now` (post-campaign).
+ */
+export type JobExpiryLegacyMode = 'grandfather' | 'strict';
+
+export type PubliclyActiveOptions = {
+  legacyMode?: JobExpiryLegacyMode;
 };
 
 function asDate(value: Date | string | null | undefined): Date | null {
@@ -264,4 +281,190 @@ export function buildPublishStatePatch(params: {
     patch.datePosted = createdAt ?? now;
   }
   return { ok: true, patch };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3A/3B.1 — public eligibility helpers, integrated into shared job-listing
+// queries and selected listing API paths behind JOB_EXPIRY_ENFORCE (default off).
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether `JOB_EXPIRY_ENFORCE` is enabled.
+ * Only the exact case-insensitive string `"true"` enables; unset/empty/`"false"`/other → false.
+ * Does not alter any queries by itself — callers decide whether to apply filters.
+ */
+export function isJobExpiryEnforcementEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env[JOB_EXPIRY_ENFORCE_ENV];
+  if (raw == null) return false;
+  return String(raw).trim().toLowerCase() === 'true';
+}
+
+/**
+ * Publication predicate for Phase 3A public eligibility: strict `published === true`.
+ * (Existing list/sitemap queries still use `$ne: false` until Phase 3B wiring.)
+ */
+export function isJobPublishedForPublic(job: Pick<JobValidityFields, 'published'>): boolean {
+  return job.published === true;
+}
+
+/** Mongo publication clause matching {@link isJobPublishedForPublic}. Fresh object each call. */
+export function buildPublishedJobFilter(): Record<string, unknown> {
+  return { published: true };
+}
+
+/**
+ * Classify a date field for eligibility: absent (missing/null/''), invalid, or valid Date.
+ * Invalid is never treated as absent — present garbage fails closed.
+ */
+export type EligibilityDateClass =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'valid'; date: Date };
+
+export function classifyEligibilityDate(value: unknown): EligibilityDateClass {
+  if (value == null || value === '') {
+    return { kind: 'absent' };
+  }
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return { kind: 'invalid' };
+    return { kind: 'valid', date: value };
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return { kind: 'invalid' };
+    return { kind: 'valid', date: d };
+  }
+  return { kind: 'invalid' };
+}
+
+/** True when a classified date is present, parseable, and strictly after `now`. */
+function isStrictlyAfterNow(classified: EligibilityDateClass, now: Date): boolean {
+  return classified.kind === 'valid' && classified.date.getTime() > now.getTime();
+}
+
+/**
+ * closesAt gate (both legacy modes): absent/null allowed; invalid or <= now rejected.
+ */
+function isClosesAtPubliclyOk(closesAtValue: unknown, now: Date): boolean {
+  const closesAt = classifyEligibilityDate(closesAtValue);
+  if (closesAt.kind === 'absent') return true;
+  if (closesAt.kind === 'invalid') return false;
+  return closesAt.date.getTime() > now.getTime();
+}
+
+/**
+ * validThrough gate: grandfather allows absent/null; strict requires future date.
+ * Invalid always rejected. Past / equal-to-now rejected when a valid date is present.
+ */
+function isValidThroughPubliclyOk(
+  validThroughValue: unknown,
+  now: Date,
+  legacyMode: JobExpiryLegacyMode,
+): boolean {
+  const validThrough = classifyEligibilityDate(validThroughValue);
+  if (validThrough.kind === 'invalid') return false;
+  if (legacyMode === 'strict') {
+    return isStrictlyAfterNow(validThrough, now);
+  }
+  // grandfather
+  if (validThrough.kind === 'absent') return true;
+  return validThrough.date.getTime() > now.getTime();
+}
+
+/**
+ * In-memory: whether a job is publicly active at `now`.
+ * Does not mutate `job`. Does not invent dates from `datePosted`.
+ * Does not consult `JOB_EXPIRY_ENFORCE` — callers gate enforcement separately.
+ */
+export function isJobPubliclyActive(
+  job: Pick<JobValidityFields, 'published' | 'validThrough' | 'closesAt' | 'datePosted'>,
+  now: Date = new Date(),
+  options: PubliclyActiveOptions = {},
+): boolean {
+  const legacyMode: JobExpiryLegacyMode = options.legacyMode ?? 'grandfather';
+
+  if (!isJobPublishedForPublic(job)) {
+    return false;
+  }
+
+  if (!isClosesAtPubliclyOk(job.closesAt, now)) {
+    return false;
+  }
+
+  if (!isValidThroughPubliclyOk(job.validThrough, now, legacyMode)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Mongo `$or` for a date field that is absent/null OR strictly after `now`.
+ * `{ field: null }` matches both missing and explicit null in MongoDB.
+ */
+export function dateAbsentOrAfterOrClauses(
+  field: 'validThrough' | 'closesAt',
+  now: Date,
+): Array<Record<string, unknown>> {
+  return [{ [field]: null }, { [field]: { $gt: now } }];
+}
+
+/**
+ * Mongo predicate with the same semantics as {@link isJobPubliclyActive}.
+ * Returns a fresh object every call (safe to nest in `$and` / `$match`).
+ * Does not consult `JOB_EXPIRY_ENFORCE`.
+ */
+export function buildPubliclyActiveJobFilter(
+  now: Date = new Date(),
+  options: PubliclyActiveOptions = {},
+): Record<string, unknown> {
+  const legacyMode: JobExpiryLegacyMode = options.legacyMode ?? 'grandfather';
+
+  const andClauses: Record<string, unknown>[] = [buildPublishedJobFilter()];
+
+  if (legacyMode === 'strict') {
+    andClauses.push({ validThrough: { $gt: now } });
+  } else {
+    andClauses.push({ $or: dateAbsentOrAfterOrClauses('validThrough', now) });
+  }
+
+  andClauses.push({ $or: dateAbsentOrAfterOrClauses('closesAt', now) });
+
+  return { $and: andClauses };
+}
+
+/**
+ * Phase 3B listing gate: when `JOB_EXPIRY_ENFORCE` is on, return the grandfather
+ * publicly-active filter; otherwise null (callers keep existing published-only behaviour).
+ */
+export function getEnforcedPubliclyActiveJobFilter(
+  now: Date = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> | null {
+  if (!isJobExpiryEnforcementEnabled(env)) {
+    return null;
+  }
+  return buildPubliclyActiveJobFilter(now, { legacyMode: 'grandfather' });
+}
+
+/**
+ * Compose an existing Mongo predicate with the enforced eligibility filter.
+ * When enforcement is off, returns `query` unchanged (same object reference).
+ * When on, returns a fresh `{ $and: [eligibility, query] }` (or eligibility alone if query is empty).
+ */
+export function andWithEnforcedPubliclyActiveJobFilter(
+  query: Record<string, unknown>,
+  now: Date = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  const eligibility = getEnforcedPubliclyActiveJobFilter(now, env);
+  if (!eligibility) {
+    return query;
+  }
+  if (Object.keys(query).length === 0) {
+    return eligibility;
+  }
+  return { $and: [eligibility, query] };
 }

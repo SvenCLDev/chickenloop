@@ -4,6 +4,7 @@ import Company from '@/models/Company';
 import mongoose from 'mongoose';
 import { CachePresets } from '@/lib/cache';
 import { getHomepageLatestJobs } from '@/lib/homepageJobs';
+import { andWithEnforcedPubliclyActiveJobFilter } from '@/lib/jobs/jobValidity';
 
 // GET - Get all jobs (accessible to all users, including anonymous)
 // This endpoint is kept for backward compatibility - it uses the same logic as /api/jobs
@@ -48,12 +49,16 @@ export async function GET(request: NextRequest) {
     const now = new Date();
 
     const collection = dbConnection.collection('jobs');
-    const queryFilter: any = {};
+    const queryFilter: Record<string, unknown> = {};
 
     // If featured=true, filter for currently featured jobs (now <= featuredUntil)
     if (featured === 'true') {
       queryFilter.featuredUntil = { $gte: now };
     }
+
+    // Phase 3B.1: when JOB_EXPIRY_ENFORCE is on, apply publicly-active filter in Mongo.
+    // When off, preserve prior behaviour (no published predicate here; JS filter below).
+    const finalQueryFilter = andWithEnforcedPubliclyActiveJobFilter(queryFilter, now);
 
     // Use index hint for better performance
     // Project only the fields needed for list display (include pictures for thumbnails)
@@ -79,13 +84,17 @@ export async function GET(request: NextRequest) {
       // Exclude: description, languages, qualifications (loaded on detail page)
     };
 
-    const queryCursor = collection.find(queryFilter)
+    let queryCursor = collection.find(finalQueryFilter)
       .project(projection)
-      .hint({ published: 1, createdAt: -1 }) // Use the compound index
       .maxTimeMS(10000);
+    // Hint only when the query still looks like the historical published+createdAt path.
+    // Enforced eligibility uses a different shape; avoid forcing a mismatched hint.
+    if (!('$and' in finalQueryFilter)) {
+      queryCursor = queryCursor.hint({ published: 1, createdAt: -1 });
+    }
     let jobsWithoutPopulate: any[] = await queryCursor.toArray();
 
-    // Filter for published jobs
+    // Filter for published jobs (legacy post-filter; eligibility is enforced in Mongo when flag on)
     jobsWithoutPopulate = jobsWithoutPopulate.filter((job: any) => job.published !== false);
 
     // Convert ObjectIds to strings

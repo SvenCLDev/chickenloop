@@ -24,9 +24,35 @@ import {
 import { revalidateJobPages } from '@/lib/revalidateJobs';
 import { computeTalentMatchEmailDueAt } from '@/lib/talentMatchEmailSchedule';
 import {
+  andWithEnforcedPubliclyActiveJobFilter,
   calculateValidityEnd,
   parseOptionalDate,
 } from '@/lib/jobs/jobValidity';
+
+/**
+ * Drop one top-level listing filter key for facet aggregations.
+ * Handles both flat queries and Phase 3B.1 enforced shape
+ * `{ $and: [eligibility, originalQuery] }`.
+ */
+function omitListingFilterKey(
+  filter: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  const andClauses = filter.$and;
+  if (Array.isArray(andClauses) && andClauses.length >= 2) {
+    const last = andClauses[andClauses.length - 1];
+    if (last && typeof last === 'object' && !Array.isArray(last) && key in last) {
+      const rest = { ...(last as Record<string, unknown>) };
+      delete rest[key];
+      return {
+        $and: [...andClauses.slice(0, -1), rest],
+      };
+    }
+  }
+  const clone = { ...filter };
+  delete clone[key];
+  return clone;
+}
 
 // GET - Get all jobs (accessible to all users, including anonymous)
 export async function GET(request: NextRequest) {
@@ -150,7 +176,9 @@ export async function GET(request: NextRequest) {
     // Build MongoDB query filter
     const queryFilter: any = {};
 
-    // Always filter for published jobs (exclude only where published is explicitly false)
+    // Always filter for published jobs (exclude only where published is explicitly false).
+    // When JOB_EXPIRY_ENFORCE is on, andWithEnforcedPubliclyActiveJobFilter replaces this
+    // with published:true + validity clauses (applied after other filters are built).
     queryFilter.published = { $ne: false };
 
     // Featured filter: a job is featured only while now <= featuredUntil
@@ -319,6 +347,14 @@ export async function GET(request: NextRequest) {
       queryFilter.type = filters.employmentType.trim();
     }
 
+    // Phase 3B.1: when enforcement is enabled, require publicly-active jobs (Mongo-level).
+    // Composes as outer $and so existing keyword/location $and/$or structure is preserved.
+    // When enforcement is off, returns the same query object unchanged.
+    const finalQueryFilter = andWithEnforcedPubliclyActiveJobFilter(
+      queryFilter,
+      now,
+    );
+
     // Query to get jobs - Project only fields needed for list display
     // Include description when keyword filter is present (for search), otherwise exclude for performance
     const listProjection: any = {
@@ -353,11 +389,12 @@ export async function GET(request: NextRequest) {
     // Fetch available categories (distinct occupationalAreas) using baseFilter = all filters
     // EXCEPT occupationalAreas. When category filter is present, this ensures the dropdown
     // stays populated even when 0 jobs match. Always run so dropdown has options on initial load.
-    const baseFilter = { ...queryFilter };
-    delete baseFilter.occupationalAreas;
+    // Shallow-copy only works for flat filters; when enforcement wraps in $and, strip
+    // occupationalAreas from the inner query object when present.
+    const categoryMatchFilter = omitListingFilterKey(finalQueryFilter, 'occupationalAreas');
     const categoriesResult = await Job.collection
       .aggregate([
-        { $match: baseFilter },
+        { $match: categoryMatchFilter },
         { $unwind: '$occupationalAreas' },
         { $group: { _id: '$occupationalAreas' } },
       ])
@@ -370,11 +407,10 @@ export async function GET(request: NextRequest) {
     ).map((c) => c._id);
 
     // Fetch available employment types (distinct type) using baseFilter without type filter
-    const employmentBaseFilter = { ...queryFilter };
-    delete employmentBaseFilter.type;
+    const employmentMatchFilter = omitListingFilterKey(finalQueryFilter, 'type');
     const employmentTypesResult = await Job.collection
       .aggregate([
-        { $match: employmentBaseFilter },
+        { $match: employmentMatchFilter },
         { $group: { _id: '$type' } },
         { $match: { _id: { $ne: null, $exists: true } } },
       ])
@@ -391,8 +427,8 @@ export async function GET(request: NextRequest) {
     // Build aggregation pipeline to select only one image per job
     const aggregationPipeline: any[] = [];
     
-    // Stage 1: Match jobs with same filter as before
-    aggregationPipeline.push({ $match: queryFilter });
+    // Stage 1: Match jobs with same filter as before (includes eligibility when enforce on)
+    aggregationPipeline.push({ $match: finalQueryFilter });
     
     // Stage 2: Project only needed fields (same as listProjection)
     const projectStage: any = {

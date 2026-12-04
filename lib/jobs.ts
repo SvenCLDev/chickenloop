@@ -2,6 +2,9 @@ import connectDB from '@/lib/db';
 import mongoose from 'mongoose';
 import Company from '@/models/Company';
 import { getCountryCodeFromName } from '@/lib/countryUtils';
+import {
+  getEnforcedPubliclyActiveJobFilter,
+} from '@/lib/jobs/jobValidity';
 
 export interface JobListItem {
   _id: string;
@@ -209,8 +212,8 @@ export async function getLatestListedJobDocs(
   const filters = options?.filters;
   const excludeFeatured = options?.excludeFeatured ?? false;
   const featuredOnly = options?.featuredOnly ?? false;
-  const baseQuery = buildBaseQuery(filters);
   const now = new Date();
+  const baseQuery = buildBaseQuery(filters, { now });
   const featuredQuery = buildFeaturedQuery(baseQuery, now);
   const standardQuery = buildStandardQuery(baseQuery, now);
 
@@ -271,8 +274,33 @@ function escapeRegex(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildBaseQuery(filters?: JobListFilters): Record<string, unknown> {
-  const andConditions: Record<string, unknown>[] = [{ published: { $ne: false } }];
+export type BuildBaseQueryOptions = {
+  /** Shared timestamp for listing + count + facet consistency under expiry enforcement. */
+  now?: Date;
+};
+
+/**
+ * Public job-list base predicate.
+ * When `JOB_EXPIRY_ENFORCE` is off: `{ published: { $ne: false } }` (+ filters).
+ * When on: grandfather `buildPubliclyActiveJobFilter` clauses (+ filters), Mongo-level only.
+ */
+export function buildBaseQuery(
+  filters?: JobListFilters,
+  options?: BuildBaseQueryOptions,
+): Record<string, unknown> {
+  const now = options?.now ?? new Date();
+  const andConditions: Record<string, unknown>[] = [];
+
+  const enforced = getEnforcedPubliclyActiveJobFilter(now);
+  if (enforced) {
+    const clauses = Array.isArray(enforced.$and)
+      ? (enforced.$and as Record<string, unknown>[])
+      : [enforced];
+    andConditions.push(...clauses.map((clause) => ({ ...clause })));
+  } else {
+    andConditions.push({ published: { $ne: false } });
+  }
+
   const keyword = filters?.keyword?.trim();
   if (keyword) {
     const keywordRegex = new RegExp(escapeRegex(keyword), 'i');
@@ -338,14 +366,15 @@ function buildBaseQuery(filters?: JobListFilters): Record<string, unknown> {
 
 function buildFacetQuery(
   filters: JobListFilters | undefined,
-  excludeKey: keyof JobListFilters
+  excludeKey: keyof JobListFilters,
+  now: Date,
 ): Record<string, unknown> {
   if (!filters) {
-    return buildBaseQuery();
+    return buildBaseQuery(undefined, { now });
   }
 
   const facetFilters: JobListFilters = { ...filters, [excludeKey]: undefined };
-  return buildBaseQuery(facetFilters);
+  return buildBaseQuery(facetFilters, { now });
 }
 
 function normalizeCountryCodes(values: unknown[]): string[] {
@@ -386,14 +415,14 @@ export async function getJobs({
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 50) : 20;
   const skip = (safePage - 1) * safeLimit;
 
-  const baseQuery = buildBaseQuery(filters);
-  const countryFacetQuery = buildFacetQuery(filters, 'country');
-  const cityFacetQuery = buildFacetQuery(filters, 'city');
-  const categoryFacetQuery = buildFacetQuery(filters, 'category');
-  const employmentTypeFacetQuery = buildFacetQuery(filters, 'employmentType');
-  const activityFacetQuery = buildFacetQuery(filters, 'activity');
-  const languageFacetQuery = buildFacetQuery(filters, 'language');
   const now = new Date();
+  const baseQuery = buildBaseQuery(filters, { now });
+  const countryFacetQuery = buildFacetQuery(filters, 'country', now);
+  const cityFacetQuery = buildFacetQuery(filters, 'city', now);
+  const categoryFacetQuery = buildFacetQuery(filters, 'category', now);
+  const employmentTypeFacetQuery = buildFacetQuery(filters, 'employmentType', now);
+  const activityFacetQuery = buildFacetQuery(filters, 'activity', now);
+  const languageFacetQuery = buildFacetQuery(filters, 'language', now);
 
   const featuredQuery = buildFeaturedQuery(baseQuery, now);
   const standardQuery = buildStandardQuery(baseQuery, now);
