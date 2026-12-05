@@ -1,103 +1,38 @@
-#!/bin/bash
+#!/usr/bin/env bash
+#
+# Quick sync of local Mongo env to ONE explicit non-default Vercel target.
+# Production is refused by default (same guards as sync-vercel-env.sh).
+#
+# Usage:
+#   ./scripts/quick-sync-vercel.sh --target=preview
+#   ./scripts/quick-sync-vercel.sh --target=development
+#
+# This script will not run without --target. It will not push chickenloop_dev
+# to Production.
 
-# Quick sync script to update Vercel environment variables
-# Prerequisites: Must be logged in to Vercel (run: npx vercel login)
+set -euo pipefail
 
-set -e
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/vercel-mongo-sync-common.sh
+source "$SCRIPT_DIR/lib/vercel-mongo-sync-common.sh"
 
-echo "🔄 Quick Sync: Local DB → Vercel"
-echo "=================================="
+echo "Quick Sync: local env → Vercel (explicit target only)"
+echo "===================================================="
 echo ""
 
-# Determine Vercel command
-if command -v vercel &> /dev/null; then
-    VERCEL_CMD="vercel"
-elif [ -f "node_modules/.bin/vercel" ]; then
-    VERCEL_CMD="npx vercel"
-else
-    echo "❌ Vercel CLI not found!"
-    echo "   Run: npm install --save-dev vercel"
-    exit 1
+vercel_mongo_sync_parse_args "$@"
+vercel_mongo_sync_load_local_env ".env.local"
+vercel_mongo_sync_resolve_cli
+
+if ! $VERCEL_CMD whoami &>/dev/null; then
+  echo "Error: not logged in to Vercel. Run: $VERCEL_CMD login" >&2
+  exit 1
 fi
 
-# Check if logged in
-if ! $VERCEL_CMD whoami &> /dev/null; then
-    echo "❌ Not logged in to Vercel!"
-    echo ""
-    echo "Please login first:"
-    echo "   $VERCEL_CMD login"
-    echo ""
-    echo "This will open a browser for authentication."
-    exit 1
-fi
+vercel_mongo_sync_assert_uri false
 
-echo "✅ Logged in as: $($VERCEL_CMD whoami)"
-echo ""
+echo "Target: $VERCEL_SYNC_TARGET (secrets not printed)"
+vercel_mongo_sync_push_mongodb_uri "$VERCEL_SYNC_TARGET"
+vercel_mongo_sync_push_jwt_optional "$VERCEL_SYNC_TARGET"
 
-# Read local env vars
-if [ ! -f .env.local ]; then
-    echo "❌ .env.local not found!"
-    exit 1
-fi
-
-MONGODB_URI=$(grep "^MONGODB_URI=" .env.local | cut -d '=' -f2- | tr -d '"' | tr -d "'")
-JWT_SECRET=$(grep "^JWT_SECRET=" .env.local | cut -d '=' -f2- | tr -d '"' | tr -d "'")
-
-if [ -z "$MONGODB_URI" ]; then
-    echo "❌ MONGODB_URI not found in .env.local"
-    exit 1
-fi
-
-echo "📋 Local Configuration:"
-echo "   Database: ${MONGODB_URI:0:60}..."
-echo ""
-
-# Update MONGODB_URI
-echo "🔄 Updating MONGODB_URI in Vercel..."
-
-# Remove old (ignore errors)
-$VERCEL_CMD env rm MONGODB_URI production --yes 2>/dev/null || true
-$VERCEL_CMD env rm MONGODB_URI preview --yes 2>/dev/null || true
-$VERCEL_CMD env rm MONGODB_URI development --yes 2>/dev/null || true
-
-# Add new
-echo "$MONGODB_URI" | $VERCEL_CMD env add MONGODB_URI production
-echo "$MONGODB_URI" | $VERCEL_CMD env add MONGODB_URI preview
-echo "$MONGODB_URI" | $VERCEL_CMD env add MONGODB_URI development
-
-echo "✅ MONGODB_URI synced!"
-echo ""
-
-# Update JWT_SECRET if exists
-if [ ! -z "$JWT_SECRET" ]; then
-    echo "🔄 Updating JWT_SECRET in Vercel..."
-    
-    $VERCEL_CMD env rm JWT_SECRET production --yes 2>/dev/null || true
-    $VERCEL_CMD env rm JWT_SECRET preview --yes 2>/dev/null || true
-    $VERCEL_CMD env rm JWT_SECRET development --yes 2>/dev/null || true
-    
-    echo "$JWT_SECRET" | $VERCEL_CMD env add JWT_SECRET production
-    echo "$JWT_SECRET" | $VERCEL_CMD env add JWT_SECRET preview
-    echo "$JWT_SECRET" | $VERCEL_CMD env add JWT_SECRET development
-    
-    echo "✅ JWT_SECRET synced!"
-    echo ""
-fi
-
-echo "🚀 Triggering redeployment..."
-echo ""
-
-# Redeploy
-$VERCEL_CMD --prod
-
-echo ""
-echo "✅ Sync Complete!"
-echo ""
-echo "📊 Summary:"
-echo "   - Local and Vercel now use the same MongoDB database"
-echo "   - Redeployment triggered"
-echo ""
-echo "🌐 Check deployment: https://cl1-ashen.vercel.app/"
-echo ""
-
-
+echo "Done. Prefer the Vercel dashboard for Production MongoDB secrets."

@@ -11,6 +11,7 @@
  */
 
 import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import fs from 'fs';
 import path from 'path';
 import { parse } from 'csv-parse/sync';
@@ -364,6 +365,7 @@ async function main(): Promise<void> {
       language: languageMap.size,
     });
 
+    requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
     await connectDB();
 
     const jobs = await Job.find({ 'legacy.drupalNid': { $exists: true } });

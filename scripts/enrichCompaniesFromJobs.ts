@@ -20,6 +20,7 @@
  */
 
 import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import connectDB from '../lib/db';
 import { OFFERED_ACTIVITIES_LIST } from '../lib/offeredActivities';
@@ -73,6 +74,7 @@ async function main(): Promise<void> {
   }
 
   try {
+    requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
     await connectDB();
     const db = mongoose.connection.db;
     if (!db) {

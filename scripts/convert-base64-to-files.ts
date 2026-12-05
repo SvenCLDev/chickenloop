@@ -10,29 +10,12 @@
  * Run with: npx tsx scripts/convert-base64-to-files.ts
  */
 
+import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// Load .env.local
-function loadEnv() {
-    try {
-        const envPath = path.resolve(process.cwd(), '.env.local');
-        if (fs.existsSync(envPath)) {
-            const content = fs.readFileSync(envPath, 'utf-8');
-            content.split('\n').forEach(line => {
-                const match = line.match(/^([^=]+)=(.*)$/);
-                if (match) {
-                    process.env[match[1].trim()] = match[2].trim().replace(/^['"]|['"]$/g, '');
-                }
-            });
-        }
-    } catch {
-        console.warn('⚠️ Could not load .env.local');
-    }
-}
-
-loadEnv();
 
 // Extract extension and data from Base64 string
 function parseBase64(base64String: string): { extension: string; data: Buffer } | null {
@@ -49,11 +32,7 @@ function parseBase64(base64String: string): { extension: string; data: Buffer } 
 }
 
 async function convert() {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) {
-        console.error('❌ MONGODB_URI not found');
-        process.exit(1);
-    }
+    const uri = requireDevMongoUri();
 
     console.log('🔌 Connecting to MongoDB...');
     await mongoose.connect(uri, { socketTimeoutMS: 120000 });

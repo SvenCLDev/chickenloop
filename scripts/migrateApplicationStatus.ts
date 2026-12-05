@@ -12,38 +12,12 @@
  * Run with: npx ts-node scripts/migrateApplicationStatus.ts
  */
 
+import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Load .env.local manually (matches pattern used in other migration scripts)
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach(line => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, ''); // Remove quotes
-          process.env[key] = value;
-        }
-      });
-    }
-  } catch {
-    console.warn('⚠️ Could not load .env.local');
-  }
-}
 
-loadEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI;
-
-if (!MONGODB_URI) {
-  console.error('MONGODB_URI is not set in environment variables');
-  process.exit(1);
-}
+const MONGODB_URI = requireMigrationMongoUri();
 
 // Status migration mapping
 const statusMigrationMap: { [key: string]: string } = {

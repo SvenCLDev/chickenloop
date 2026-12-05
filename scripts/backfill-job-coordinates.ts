@@ -4,6 +4,7 @@
  */
 import 'dotenv/config';
 import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import connectDB from '../lib/db';
 import Job from '../models/Job';
 import { geocodeJobLocation } from '../lib/geocodeJobLocation';
@@ -15,6 +16,8 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function main() {
+  // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+  process.env.MONGODB_URI = requireMigrationMongoUri();
   await connectDB();
 
   const jobs = await Job.find({

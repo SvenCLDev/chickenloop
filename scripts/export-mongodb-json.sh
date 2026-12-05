@@ -6,7 +6,8 @@
 set -e
 
 # Configuration
-DB_NAME="chickenloop"
+# Local mongoexport only — development database name (never production "chickenloop")
+DB_NAME="chickenloop_dev"
 EXPORT_DIR="./exports"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 EXPORT_NAME="chickenloop_export_${TIMESTAMP}"

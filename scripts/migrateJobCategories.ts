@@ -15,31 +15,10 @@
  * The script is idempotent and safe to re-run.
  */
 
+import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Load .env.local manually (matches pattern used in other migration scripts)
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach(line => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, ''); // Remove quotes
-          process.env[key] = value;
-        }
-      });
-    }
-  } catch {
-    console.warn('⚠️ Could not load .env.local');
-  }
-}
-
-loadEnv();
 
 // Import Job model schema (needs to be imported to register)
 import '../models/Job';
@@ -100,13 +79,8 @@ async function migrateJobCategories() {
   console.log('='.repeat(80));
   console.log('');
 
-  // Validate environment
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error('❌ Error: MONGODB_URI environment variable is not set');
-    console.error('   Please ensure .env.local file exists with MONGODB_URI');
-    process.exit(1);
-  }
+  // Resolve target database (development by default; production only with explicit authorisation)
+  const mongoUri = requireMigrationMongoUri();
 
   // Connect to MongoDB
   console.log('🔌 Connecting to MongoDB...');

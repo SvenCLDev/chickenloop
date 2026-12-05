@@ -1,28 +1,15 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-const fs = require('fs');
-const path = require('path');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { requireDevMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
-// Load .env.local so we use the same DB as the local app
+let MONGODB_URI;
 try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const content = fs.readFileSync(envPath, 'utf-8');
-    content.split('\n').forEach((line) => {
-      const match = line.match(/^([^=]+)=(.*)$/);
-      if (match) {
-        const key = match[1].trim();
-        const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-        process.env[key] = value;
-      }
-    });
-  }
-} catch (e) {
-  // ignore
+  MONGODB_URI = requireDevMongoUri();
+} catch (error) {
+  console.error('Error:', error.message);
+  process.exit(1);
 }
-
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
 
 const UserSchema = new mongoose.Schema({
   email: {

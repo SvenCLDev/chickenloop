@@ -9,7 +9,7 @@
 
 **Name:** `MONGODB_URI`
 
-**Value:** `mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369`
+**Value:** `mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/<DATABASE>`
 
 **Environments:** ✅ Production ✅ Preview ✅ Development
 
@@ -19,7 +19,7 @@ Click **"Save"**
 
 **Name:** `JWT_SECRET`
 
-**Value:** `2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=`
+**Value:** `<JWT_SECRET>`
 
 **Environments:** ✅ Production ✅ Preview ✅ Development
 

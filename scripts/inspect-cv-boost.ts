@@ -7,37 +7,18 @@
  * Example:
  *   npx tsx scripts/inspect-cv-boost.ts s.venkelling@gmail.com
  *
- * Loads MONGODB_URI from .env.local if present.
+ * Read-only audit: connects with MONGODB_AUDIT_URI (never MONGODB_URI).
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const content = fs.readFileSync(envPath, 'utf-8');
-    content.split('\n').forEach((line) => {
-      const match = line.match(/^([^=]+)=(.*)$/);
-      if (match) {
-        const key = match[1].trim();
-        const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-        process.env[key] = value;
-      }
-    });
-  }
-} catch {
-  // ignore
-}
-
+import './loadEnvLocal';
+import { requireAuditMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import connectDB from '../lib/db';
 import User from '../models/User';
 import CV from '../models/CV';
 
 async function inspectCvBoost(email: string) {
   try {
-    await connectDB();
+    await mongoose.connect(requireAuditMongoUri());
     console.log('[inspect-cv-boost] Connected to database.\n');
 
     const user = await User.findOne({ email: email.trim().toLowerCase(), role: 'job-seeker' })

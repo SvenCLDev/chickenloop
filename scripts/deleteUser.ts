@@ -1,10 +1,10 @@
-/* eslint-disable @typescript-eslint/no-require-imports */
 /**
  * Script to delete a user and all related content from the database
- * 
- * Usage: npx ts-node scripts/deleteUser.ts
- * Or: node scripts/deleteUser.js (after compiling)
- * 
+ *
+ * Usage: npx tsx scripts/deleteUser.ts
+ *
+ * Development database only (chickenloop_dev via MONGODB_URI).
+ *
  * This script will:
  * 1. Find user by email or name
  * 2. Delete all CVs (if job-seeker)
@@ -13,37 +13,21 @@
  * 5. Delete email preferences
  * 6. Remove user from favouriteJobs/favouriteCandidates in other users
  * 7. Delete the user
- * 
+ *
  * Note: Jobs and Companies owned by the user are NOT deleted (they may be shared resources)
  */
 
-const mongoose = require('mongoose');
-const fs = require('fs');
-const path = require('path');
+import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
+import mongoose from 'mongoose';
 
-// Load .env.local manually
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach(line => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-          process.env[key] = value;
-        }
-      });
-    }
-  } catch (error) {
-    console.warn('⚠️  Could not load .env.local:', error.message);
-  }
+let MONGODB_URI: string;
+try {
+  MONGODB_URI = requireDevMongoUri();
+} catch (error) {
+  console.error('Error:', error instanceof Error ? error.message : String(error));
+  process.exit(1);
 }
-
-loadEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
 
 // Define schemas (minimal for deletion script)
 const UserSchema = new mongoose.Schema({}, { strict: false, timestamps: true });

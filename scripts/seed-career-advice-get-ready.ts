@@ -5,6 +5,7 @@
  */
 import 'dotenv/config';
 import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import connectDB from '../lib/db';
 import User from '../models/User';
 import CareerAdvice from '../models/CareerAdvice';
@@ -66,6 +67,7 @@ const CONTENT_HTML = `
 `.trim();
 
 async function main() {
+  requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
   await connectDB();
 
   const admin = await User.findOne({ role: 'admin' }).lean();

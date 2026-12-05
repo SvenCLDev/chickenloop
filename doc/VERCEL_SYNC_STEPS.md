@@ -5,8 +5,8 @@
 The sync script is ready: `scripts/sync-vercel-env.sh`
 
 It will sync these values to Vercel:
-- **MONGODB_URI:** `mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369`
-- **JWT_SECRET:** `2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=`
+- **MONGODB_URI:** `mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/<DATABASE>`
+- **JWT_SECRET:** `<JWT_SECRET>`
 
 ---
 

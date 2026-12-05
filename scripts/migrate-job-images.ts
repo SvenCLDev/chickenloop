@@ -6,36 +6,13 @@
  * Run with: npx tsx scripts/migrate-job-images.ts
  */
 
+import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Load .env.local
-function loadEnv() {
-    try {
-        const envPath = path.resolve(process.cwd(), '.env.local');
-        if (fs.existsSync(envPath)) {
-            const content = fs.readFileSync(envPath, 'utf-8');
-            content.split('\n').forEach(line => {
-                const match = line.match(/^([^=]+)=(.*)$/);
-                if (match) {
-                    process.env[match[1].trim()] = match[2].trim().replace(/^['"]|['"]$/g, '');
-                }
-            });
-        }
-    } catch {
-        console.warn('⚠️ Could not load .env.local');
-    }
-}
-
-loadEnv();
 
 async function migrate() {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) {
-        console.error('❌ MONGODB_URI not found');
-        process.exit(1);
-    }
+    const uri = requireMigrationMongoUri();
 
     console.log('🔌 Connecting to MongoDB...');
     await mongoose.connect(uri, { socketTimeoutMS: 120000 });

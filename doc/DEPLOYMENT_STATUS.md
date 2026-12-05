@@ -36,7 +36,7 @@ After deployment starts, go to your Vercel project dashboard:
 
    **Variable 2:**
    - Name: `JWT_SECRET`
-   - Value: `2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=`
+   - Value: `<JWT_SECRET>`
    - Environments: ✅ Production ✅ Preview ✅ Development
 
 3. **Image Storage:** The app uses Vercel Blob Storage for images. The `BLOB_READ_WRITE_TOKEN` is automatically available in Vercel deployments - no manual setup needed! 🎉

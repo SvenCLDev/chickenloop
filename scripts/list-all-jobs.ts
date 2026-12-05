@@ -1,36 +1,11 @@
 
+import './loadEnvLocal';
+import { requireAuditMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Parse .env.local manually
-function loadEnv() {
-    try {
-        const envPath = path.resolve(process.cwd(), '.env.local');
-        if (fs.existsSync(envPath)) {
-            const content = fs.readFileSync(envPath, 'utf-8');
-            content.split('\n').forEach(line => {
-                const match = line.match(/^([^=]+)=(.*)$/);
-                if (match) {
-                    const key = match[1].trim();
-                    const value = match[2].trim().replace(/^['"]|['"]$/g, ''); // Remove quotes
-                    process.env[key] = value;
-                }
-            });
-        }
-    } catch {
-        console.warn('⚠️ Could not load .env.local');
-    }
-}
-
-loadEnv();
 
 async function listAllJobs() {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) {
-        console.error('❌ MONGODB_URI not found in .env.local');
-        process.exit(1);
-    }
+    const uri = requireAuditMongoUri();
 
     console.log('🔌 Connecting to MongoDB...');
 

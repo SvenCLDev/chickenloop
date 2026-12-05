@@ -1,28 +1,11 @@
 
+import './loadEnvLocal';
+import { requireAuditMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-function loadEnv() {
-    try {
-        const envPath = path.resolve(process.cwd(), '.env.local');
-        if (fs.existsSync(envPath)) {
-            const content = fs.readFileSync(envPath, 'utf-8');
-            content.split('\n').forEach(line => {
-                const match = line.match(/^([^=]+)=(.*)$/);
-                if (match) {
-                    process.env[match[1].trim()] = match[2].trim().replace(/^['"]|['"]$/g, '');
-                }
-            });
-        }
-    } catch { }
-}
-
-loadEnv();
 
 async function findMonster() {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) process.exit(1);
+    const uri = requireAuditMongoUri();
 
     try {
         await mongoose.connect(uri);

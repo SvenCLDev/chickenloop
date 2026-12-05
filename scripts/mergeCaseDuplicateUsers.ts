@@ -12,6 +12,7 @@
  */
 
 import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import connectDB from '../lib/db';
 
@@ -460,6 +461,7 @@ async function main(): Promise<void> {
     `\n[mergeCaseDuplicateUsers] apply=${apply} audit=${audit} normalizeSafe=${normalizeSafe} merge=${mergeEmail ?? 'n/a'}\n`
   );
 
+  requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
   await connectDB();
   const db = mongoose.connection.db;
   if (!db) throw new Error('No MongoDB database handle');

@@ -4,31 +4,10 @@
  * Usage: npx tsx scripts/deleteJobWithCategory.ts "Teaching"
  */
 
+import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Load .env.local manually
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach(line => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-          process.env[key] = value;
-        }
-      });
-    }
-  } catch {
-    console.warn('⚠️ Could not load .env.local');
-  }
-}
-
-loadEnv();
 
 // Import Job model schema
 import '../models/Job';
@@ -39,11 +18,7 @@ async function deleteJobWithCategory(category: string) {
   console.log('='.repeat(80));
   console.log('');
 
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error('❌ Error: MONGODB_URI environment variable is not set');
-    process.exit(1);
-  }
+  const mongoUri = requireDevMongoUri();
 
   console.log('🔌 Connecting to MongoDB...');
   try {

@@ -62,8 +62,13 @@ doc/PROJECT_CREDENTIALS_TODO.md
 backups/
 exports/
 *.tar.gz
+*.archive.gz
+mongo_*.archive.gz
 *.bson
 *.json.backup
+
+# Script output / ad-hoc dumps
+scripts/output/
 
 # Backup files (prevent .bak files from being committed)
 *.bak

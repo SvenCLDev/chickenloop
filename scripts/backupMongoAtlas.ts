@@ -1,25 +1,30 @@
 /**
- * Backup MongoDB Atlas (or any MongoDB) using mongodump.
- * Loads MONGODB_URI from .env.local. Read-only: does not modify the database.
+ * Backup MongoDB Atlas using mongodump (read-only dump; does not modify the database).
+ *
+ * URI selection (see requireBackupMongoUri):
+ * - Local / manual: MONGODB_AUDIT_URI only (never falls back to MONGODB_URI).
+ * - Trusted GitHub Actions "Daily Backup" job only: may use MONGODB_URI from the
+ *   existing workflow secret when MONGODB_AUDIT_URI is unset. GITHUB_ACTIONS=true
+ *   alone is not enough.
  *
  * Run: npx tsx scripts/backupMongoAtlas.ts
  */
 
-import { execSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import * as path from 'path';
-import dotenv from 'dotenv';
-
-dotenv.config({ path: '.env.local' });
-
-const MONGODB_URI = process.env.MONGODB_URI;
+import './loadEnvLocal';
+import { redactMongoUri, requireBackupMongoUri, sanitizeErrorMessage } from './lib/mongoEnv';
 
 function main(): void {
   console.log('');
   console.log('MongoDB Atlas backup');
   console.log('====================');
 
-  if (!MONGODB_URI || MONGODB_URI.trim() === '') {
-    console.error('Error: MONGODB_URI is missing. Set it in .env.local');
+  let backupUri: string;
+  try {
+    backupUri = requireBackupMongoUri();
+  } catch (error) {
+    console.error('Error:', error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 
@@ -28,20 +33,34 @@ function main(): void {
   const archivePath = path.join(process.cwd(), filename);
 
   console.log(`Archive: ${archivePath}`);
+  console.log(`URI (redacted): ${redactMongoUri(backupUri)}`);
   console.log('');
-
   console.log('Running mongodump (read-only, no database changes)...');
-  try {
-    execSync(
-      `mongodump --uri=${JSON.stringify(MONGODB_URI)} --archive=${JSON.stringify(archivePath)} --gzip`,
-      { stdio: 'inherit' }
-    );
-  } catch {
+
+  // Do not inherit stdio — mongodump may echo the URI on failure.
+  const result = spawnSync(
+    'mongodump',
+    [`--uri=${backupUri}`, `--archive=${archivePath}`, '--gzip'],
+    {
+      encoding: 'utf8',
+      env: process.env,
+    },
+  );
+
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const safeOutput = sanitizeErrorMessage(combined).trim();
+  if (safeOutput) {
+    console.error(safeOutput);
+  }
+
+  if (result.error || result.status !== 0) {
     console.error('');
     console.error('mongodump failed. Check that:');
     console.error('  - mongodump is installed (e.g. MongoDB Database Tools)');
-    console.error('  - MONGODB_URI in .env.local is valid (Atlas connection string is supported)');
-    process.exit(1);
+    console.error('  - Local runs: MONGODB_AUDIT_URI is set and valid');
+    console.error('  - CI Daily Backup: workflow-injected MONGODB_URI targets production host/db');
+    console.error('  - Connection details were redacted above; passwords are never printed');
+    process.exit(result.status ?? 1);
   }
 
   console.log('');

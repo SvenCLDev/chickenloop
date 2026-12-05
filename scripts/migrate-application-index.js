@@ -10,42 +10,14 @@
  */
 
 const mongoose = require('mongoose');
-const path = require('path');
-const fs = require('fs');
-
-// Load .env.local manually
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach(line => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, ''); // Remove quotes
-          process.env[key] = value;
-        }
-      });
-      console.log('✓ Loaded .env.local');
-    } else {
-      console.warn('⚠ .env.local not found, using environment variables');
-    }
-  } catch (error) {
-    console.warn('⚠ Could not load .env.local:', error.message);
-  }
-}
+const { requireMigrationMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
 async function migrateApplicationIndex() {
   try {
-    loadEnv();
     console.log('Starting Application index migration...');
     
     // Connect to database
-    const MONGODB_URI = process.env.MONGODB_URI?.trim();
-    if (!MONGODB_URI) {
-      throw new Error('MONGODB_URI is not defined. Please check your .env.local file.');
-    }
+    const MONGODB_URI = requireMigrationMongoUri();
 
     await mongoose.connect(MONGODB_URI);
     console.log('✓ Connected to database');

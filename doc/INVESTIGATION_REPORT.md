@@ -27,12 +27,12 @@ Jobs were created on November 18, 2025, but are now missing from the database. T
 
 **Local Environment:**
 ```
-MONGODB_URI="mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369"
+MONGODB_URI="mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/<DATABASE>"
 ```
 
 **Vercel Environment:**
 ```
-MONGODB_URI="mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369"
+MONGODB_URI="mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/<DATABASE>"
 ```
 
 **Result:** ✅ Both environments use the same database (`chickenloop`). No environment mismatch.

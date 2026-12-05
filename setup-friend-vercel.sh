@@ -1,32 +1,24 @@
 #!/bin/bash
 
-# Script to help friend set up their own Vercel deployment
-# This works because friend is already a GitHub collaborator
+# Guide for a collaborator to set up their own Vercel project.
+# Does not embed database credentials.
 
-echo "🔧 Friend Vercel Setup Guide"
+echo "Friend Vercel Setup Guide"
 echo "============================"
 echo ""
-echo "Since Vercel Hobby Plan doesn't allow team members,"
-echo "your friend can deploy their own Vercel project linked to the same GitHub repo."
+echo "Vercel Hobby Plan may not allow team members on one project."
+echo "A collaborator can deploy their own Vercel project linked to the same GitHub repo."
 echo ""
-echo "Steps for your friend (sven.kelling@gmail.com):"
+echo "Steps:"
 echo ""
-echo "1. Go to: https://vercel.com/signup"
-echo "   Sign up with: sven.kelling@gmail.com"
+echo "1. Sign up / log in at https://vercel.com"
+echo "2. Import the GitHub repository for this project"
+echo "3. Configure environment variables in the Vercel dashboard:"
+echo "   - MONGODB_URI: obtain from the project owner via a password manager"
+echo "     (Production uses chickenloop-db.iskyisd.mongodb.net / database chickenloop)"
+echo "   - JWT_SECRET: obtain from the project owner via a password manager"
+echo "   - Other required vars from .env.example"
+echo "4. Deploy"
 echo ""
-echo "2. After signing up, go to: https://vercel.com/new"
-echo "   Import repository: chickenloop3845-commits/chickenloop"
+echo "Never commit connection strings or passwords to Git."
 echo ""
-echo "3. Configure environment variables:"
-echo "   - MONGODB_URI: mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369"
-echo "   - JWT_SECRET: (get from project owner)"
-echo ""
-echo "4. Deploy!"
-echo ""
-echo "Result: Friend will have their own Vercel deployment"
-echo "         that uses the same GitHub repo and database."
-echo ""
-echo "Alternative: Upgrade to Vercel Pro Team ($20/month)"
-echo "             to add team members directly."
-echo ""
-

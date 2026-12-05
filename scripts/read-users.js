@@ -1,7 +1,19 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
+/**
+ * List users (password hashes excluded).
+ * Read-only audit: requires MONGODB_AUDIT_URI (production, chickenloop db).
+ * Never falls back to MONGODB_URI.
+ */
 const mongoose = require('mongoose');
+const { requireAuditMongoUri, redactMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
-const MONGODB_URI = 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
+let MONGODB_URI;
+try {
+  MONGODB_URI = requireAuditMongoUri();
+} catch (error) {
+  console.error('Error:', error.message);
+  process.exit(1);
+}
 
 const UserSchema = new mongoose.Schema({
   email: String,
@@ -39,7 +51,6 @@ async function readUsers() {
     console.log(`\nTotal: ${users.length} user(s)`);
 
     await mongoose.disconnect();
-    console.log('\nDisconnected from MongoDB');
   } catch (error) {
     console.error('Error:', error.message);
     process.exit(1);
@@ -47,4 +58,3 @@ async function readUsers() {
 }
 
 readUsers();
-

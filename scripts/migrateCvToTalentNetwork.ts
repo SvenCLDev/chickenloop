@@ -12,34 +12,14 @@
  * Idempotent: skips CVs where profileSchemaVersion is already 2.
  */
 
+import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 import CV from '../models/CV';
 import User from '../models/User';
 import { type IssuingBody } from '../lib/talentNetwork/types';
 import { syncLegacyFieldsFromTalentNetwork } from '../lib/talentNetwork/syncLegacyFields';
 
-function loadEnv() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env.local');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      content.split('\n').forEach((line) => {
-        const match = line.match(/^([^=]+)=(.*)$/);
-        if (match) {
-          const key = match[1].trim();
-          const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-          process.env[key] = value;
-        }
-      });
-    }
-  } catch {
-    console.warn('Could not load .env.local');
-  }
-}
-
-loadEnv();
 
 const dryRun = process.argv.includes('--dry-run');
 const migrateAll = process.argv.includes('--all');
@@ -68,8 +48,7 @@ function parseExperienceDates(startDate?: string, endDate?: string) {
 }
 
 async function main() {
-  const uri = process.env.MONGODB_URI?.trim();
-  if (!uri) throw new Error('MONGODB_URI is required');
+  const uri = requireMigrationMongoUri();
 
   await mongoose.connect(uri);
 

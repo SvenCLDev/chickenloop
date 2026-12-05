@@ -8,6 +8,7 @@
 
 // Load .env.local before any module that reads MONGODB_URI (imports are hoisted, so this must run first)
 import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import connectDB from '../lib/db';
 import Job from '../models/Job';
 
@@ -16,6 +17,8 @@ async function main(): Promise<void> {
   console.log('Backfill lastRecruiterEditAt');
   console.log('============================');
 
+  // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+  process.env.MONGODB_URI = requireMigrationMongoUri();
   await connectDB();
 
   const jobs = await Job.find({})

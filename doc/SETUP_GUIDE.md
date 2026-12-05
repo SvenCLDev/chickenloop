@@ -141,7 +141,7 @@ Before you begin, make sure you have the following installed:
    
    # JWT Secret Key (for authentication)
    # Generate a new one with: openssl rand -base64 32
-   JWT_SECRET=2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=
+   JWT_SECRET=<JWT_SECRET>
    ```
 
 3. **Replace the values:**

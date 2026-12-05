@@ -1,6 +1,5 @@
-import dotenv from "dotenv";
-dotenv.config({ path: ".env.local" });
-
+import "./loadEnvLocal";
+import { requireMigrationMongoUri } from "./lib/mongoEnv";
 import fs from "fs";
 import mongoose from "mongoose";
 import { parse } from "csv-parse/sync";
@@ -20,11 +19,7 @@ async function main() {
   console.log("Starting Job Picture Migration");
   if (DRY_RUN) console.log("Running in DRY MODE");
 
-  if (!process.env.MONGODB_URI) {
-    throw new Error("MONGODB_URI not found in environment.");
-  }
-
-  await mongoose.connect(process.env.MONGODB_URI);
+  await mongoose.connect(requireMigrationMongoUri());
   console.log("Connected to MongoDB");
 
   const csvContent = fs.readFileSync(CSV_PATH);

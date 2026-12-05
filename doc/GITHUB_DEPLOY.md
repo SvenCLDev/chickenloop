@@ -51,7 +51,7 @@ git push -u origin main
 
    **Variable 2:**
    - Name: `JWT_SECRET`
-   - Value: `2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=`
+   - Value: `<JWT_SECRET>`
    - Environment: Production, Preview, Development (select all)
 
 3. Click "Save"
@@ -96,6 +96,6 @@ mongodb+srv://myuser:mypassword@cluster0.xxxxx.mongodb.net/chickenloop
 
 Save this securely:
 ```
-2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=
+<JWT_SECRET>
 ```
 

@@ -5,12 +5,10 @@
  * Run with: npx tsx scripts/migrate-company-logos.ts
  */
 
+import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import { put } from '@vercel/blob';
-import * as dotenv from 'dotenv';
-
-// Load environment variables
-dotenv.config({ path: '.env.local' });
 
 interface Company {
     _id: mongoose.Types.ObjectId;
@@ -19,13 +17,8 @@ interface Company {
 }
 
 async function migrateCompanyLogos() {
-    const mongoUri = process.env.MONGODB_URI;
+    const mongoUri = requireMigrationMongoUri();
     const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
-
-    if (!mongoUri) {
-        console.error('MONGODB_URI is not set');
-        process.exit(1);
-    }
 
     if (!blobToken) {
         console.error('BLOB_READ_WRITE_TOKEN is not set');

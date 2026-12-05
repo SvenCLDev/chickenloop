@@ -12,6 +12,7 @@
  */
 
 import './loadEnvLocal';
+import { requireDevMongoUri } from './lib/mongoEnv';
 import connectDB from '../lib/db';
 import Job from '../models/Job';
 
@@ -20,6 +21,7 @@ async function main(): Promise<void> {
   console.log('Correct lastRecruiterEditAt -> createdAt (listing order fix)');
   console.log('===========================================================');
 
+  requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
   await connectDB();
 
   const jobs = await Job.find({})

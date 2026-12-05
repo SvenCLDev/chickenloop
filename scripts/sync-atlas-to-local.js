@@ -2,17 +2,56 @@
 
 /**
  * Sync MongoDB Atlas (production) to Local MongoDB
- * Copies all data from Atlas to local MongoDB
+ * Copies all data from Atlas (source: MONGODB_AUDIT_URI, read-only) to the development
+ * database (destination: chickenloop_dev only; never production).
  */
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const mongoose = require('mongoose');
+const {
+  requireAuditMongoUri,
+  requireDevMongoUri,
+  parseMongoUri,
+  redactMongoUri,
+  PROD_MONGO_HOST,
+  DEV_DB_NAME,
+} = require('./lib/bootstrapScriptEnv.cjs');
 
-// MongoDB Atlas connection string (source)
-const ATLAS_URI = 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
+// Source: read-only production audit URI (MONGODB_AUDIT_URI). Never used as destination.
+// Destination: development database only (chickenloop_dev), never production.
+//   1. MONGODB_LOCAL_URI if set (must be chickenloop_dev and not the production host)
+//   2. MONGODB_URI via requireDevMongoUri() when set
+//   3. mongodb://localhost:27017/chickenloop_dev
+function resolveDestinationUri() {
+  const explicitLocal = process.env.MONGODB_LOCAL_URI?.trim();
+  if (explicitLocal) {
+    const { host, dbName } = parseMongoUri(explicitLocal);
+    if (host === PROD_MONGO_HOST) {
+      throw new Error('MONGODB_LOCAL_URI must not use the production hostname.');
+    }
+    if (dbName !== DEV_DB_NAME) {
+      throw new Error(`MONGODB_LOCAL_URI database must be "${DEV_DB_NAME}".`);
+    }
+    return explicitLocal;
+  }
+  if (process.env.MONGODB_URI?.trim()) {
+    return requireDevMongoUri();
+  }
+  return `mongodb://localhost:27017/${DEV_DB_NAME}`;
+}
 
-// Local MongoDB connection string (destination)
-const LOCAL_URI = 'mongodb://localhost:27017/chickenloop';
+let ATLAS_URI;
+let LOCAL_URI;
+try {
+  ATLAS_URI = requireAuditMongoUri();
+  LOCAL_URI = resolveDestinationUri();
+  if (ATLAS_URI === LOCAL_URI) {
+    throw new Error('Source and destination URIs must differ.');
+  }
+} catch (error) {
+  console.error('Error:', error.message);
+  process.exit(1);
+}
 
 const colors = {
   green: '\x1b[32m',

@@ -9,6 +9,7 @@
 
 import 'dotenv/config';
 import './loadEnvLocal';
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
@@ -22,6 +23,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+  process.env.MONGODB_URI = requireMigrationMongoUri();
   await connectDB();
 
   const user = await User.findOne({ email: email.toLowerCase() })

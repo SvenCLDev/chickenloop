@@ -30,7 +30,7 @@ Since your friend is already a GitHub collaborator, they can deploy their own Ve
 
 3. **Friend adds environment variables:**
    - In Vercel project settings → Environment Variables
-   - Add `MONGODB_URI`: `mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369`
+   - Add `MONGODB_URI`: `mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/<DATABASE>`
    - Add `JWT_SECRET`: (get from project owner or generate new one)
 
 4. **Deploy:**

@@ -16,6 +16,7 @@
  */
 
 import './loadEnvLocal'; // must run before lib/db so MONGODB_URI is set
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
 import connectDB from '../lib/db';
 import Company from '../models/Company';
@@ -24,6 +25,8 @@ async function backfillCompanyOwner() {
   try {
     console.log('[backfill-company-owner] Starting...');
 
+    // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+    process.env.MONGODB_URI = requireMigrationMongoUri();
     await connectDB();
     console.log('[backfill-company-owner] Connected to database.');
 

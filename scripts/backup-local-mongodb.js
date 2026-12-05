@@ -10,15 +10,17 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const mongoose = require('mongoose');
+const { parseMongoUri, DEV_DB_NAME } = require('./lib/requireMongoEnv.cjs');
 
-const DB_NAME = 'chickenloop';
+const DB_NAME = 'chickenloop_dev';
 const ARCHIVE_DIR = path.join(__dirname, '../../archive');
 const TIMESTAMP = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
 const BACKUP_NAME = `local_chickenloop_backup_${TIMESTAMP}`;
 const BACKUP_PATH = path.join(ARCHIVE_DIR, BACKUP_NAME);
 
 // Local MongoDB connection
-const LOCAL_URI = 'mongodb://localhost:27017/chickenloop';
+// Local-only: hardcoded localhost, never a production host or the production database name.
+const LOCAL_URI = `mongodb://localhost:27017/${DB_NAME}`;
 
 // Colors for console output
 const colors = {
@@ -34,6 +36,13 @@ function log(message, color = 'reset') {
 }
 
 async function connectDB() {
+  const { host, dbName } = parseMongoUri(LOCAL_URI);
+  if (host !== 'localhost' && host !== '127.0.0.1') {
+    throw new Error('backup-local-mongodb.js only supports localhost.');
+  }
+  if (dbName !== DEV_DB_NAME) {
+    throw new Error(`backup-local-mongodb.js only supports the "${DEV_DB_NAME}" database.`);
+  }
   await mongoose.connect(LOCAL_URI);
   log('✅ Connected to local MongoDB', 'green');
   return mongoose.connection.db;

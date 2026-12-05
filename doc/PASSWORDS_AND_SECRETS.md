@@ -11,30 +11,31 @@
 - Login: Use the account that created the cluster
 - Location: Database Access → Database Users
 
-**Credentials needed:**
-- **Database Username**: `chickenloop3845_db_user`
-- **Database Password**: [Stored in MongoDB Atlas - see below]
-- **Connection String**: Format: `mongodb+srv://USERNAME:PASSWORD@cluster.mongodb.net/chickenloop`
+**Current Atlas roles (passwords only in Atlas / password manager):**
 
-**How to retrieve password:**
-1. Go to MongoDB Atlas → Database Access
-2. Find user: `chickenloop3845_db_user`
-3. Click "Edit" → "Edit Password"
-4. If forgotten, reset the password (you'll need Atlas account access)
+| Purpose | Username | Database | Host |
+|---------|----------|----------|------|
+| Vercel Production | `chickenloop-production` | `chickenloop` | `chickenloop-db.iskyisd.mongodb.net` |
+| Local development | `chickenloop-development` | `chickenloop_dev` | (dev cluster / same org as provisioned) |
+| Read-only audits | `chickenloop-audit` | `chickenloop` | `chickenloop-db.iskyisd.mongodb.net` |
 
-**How to get connection string:**
-1. MongoDB Atlas → Database → Connect
-2. Choose "Connect your application"
-3. Copy the connection string
-4. Replace `<password>` with actual password
-5. Add database name: `...mongodb.net/chickenloop`
+**Connection string format (placeholder only):**  
+`mongodb+srv://USERNAME:PASSWORD@HOST/DATABASE`
 
-**For local development:**
-- Store in `.env.local`: `MONGODB_URI=mongodb+srv://...`
+**How to retrieve / rotate a password:**
+1. MongoDB Atlas → Database Access
+2. Select the user → Edit Password
+3. Update `.env.local` and/or Vercel env vars — never commit the new value
 
-**For Vercel deployment:**
-- Store in Vercel Environment Variables: `MONGODB_URI`
-- Access: Vercel Dashboard → Project → Settings → Environment Variables
+**Local development:**
+- `.env.local`: `MONGODB_URI` → `chickenloop_dev`
+- Optional: `MONGODB_AUDIT_URI` → read-only production
+
+**Vercel Production:**
+- Environment Variable `MONGODB_URI` only (dashboard)
+- Do not sync local development URIs into Production
+
+**Legacy:** Older username `<LEGACY_DB_USER>` on `<LEGACY_CLUSTER_HOST>` is obsolete. Rotate/disable that credential in Atlas if still active.
 
 ---
 
@@ -107,21 +108,20 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ### Local Development (`.env.local`)
 
 ```env
-# MongoDB Connection
-MONGODB_URI=mongodb+srv://chickenloop3845_db_user:PASSWORD@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369
+# Local writable DB only — never production write credentials
+MONGODB_URI=mongodb+srv://<DB_USER>:<DB_PASSWORD>@<CLUSTER_HOST>/chickenloop_dev
+# Optional read-only production audits
+# MONGODB_AUDIT_URI=mongodb+srv://<AUDIT_USER>:<DB_PASSWORD>@chickenloop-db.iskyisd.mongodb.net/chickenloop
 
-# JWT Secret
-JWT_SECRET=your-jwt-secret-here
+JWT_SECRET=<JWT_SECRET>
 ```
 
-**⚠️ Replace:**
-- `PASSWORD` with actual MongoDB password
-- `your-jwt-secret-here` with generated JWT secret
+**⚠️ Replace placeholders** with values from the password manager / Atlas. Never commit real secrets.
 
 ### Vercel Production
 
 **Required Environment Variables:**
-- `MONGODB_URI` - MongoDB Atlas connection string
+- `MONGODB_URI` - Production Atlas URI (`chickenloop` / `chickenloop-production`) — not the local dev URI
 - `JWT_SECRET` - JWT signing secret
 
 **How to set:**
@@ -174,10 +174,10 @@ vercel env add JWT_SECRET production
 
 **If you forgot the database password:**
 1. Go to MongoDB Atlas → Database Access
-2. Find user: `chickenloop3845_db_user`
+2. Find the relevant user (`chickenloop-production`, `chickenloop-development`, or `chickenloop-audit`)
 3. Click "Edit" → "Edit Password"
 4. Set new password
-5. Update `.env.local` and Vercel environment variables
+5. Update `.env.local` and/or Vercel environment variables (matching that role)
 
 **If you lost Atlas account access:**
 - Contact the account owner

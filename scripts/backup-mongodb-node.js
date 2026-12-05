@@ -2,7 +2,8 @@
 
 /**
  * MongoDB Backup Script (Node.js version)
- * Creates a backup of the Chickenloop database without requiring mongodump
+ * Creates a read-only backup of the Chickenloop database without requiring mongodump.
+ * Uses MONGODB_AUDIT_URI (production, chickenloop db); never falls back to MONGODB_URI.
  */
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -11,21 +12,7 @@ const path = require('path');
 const { execSync } = require('child_process');
 const mongoose = require('mongoose');
 
-// Load environment variables from .env.local
-const envPath = path.join(__dirname, '../.env.local');
-if (fs.existsSync(envPath)) {
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  envContent.split('\n').forEach(line => {
-    const match = line.match(/^([^=]+)=(.*)$/);
-    if (match && !match[1].startsWith('#')) {
-      const key = match[1].trim();
-      const value = match[2].trim().replace(/^["']|["']$/g, '');
-      if (!process.env[key]) {
-        process.env[key] = value;
-      }
-    }
-  });
-}
+const { requireAuditMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
 const DB_NAME = 'chickenloop';
 const BACKUP_DIR = path.join(__dirname, '../../archive');
@@ -46,26 +33,16 @@ function log(message, color = 'reset') {
 }
 
 async function connectDB() {
-  // Use MONGODB_URI from .env.local, but if it's localhost, use Atlas instead
-  // (since the site uses Atlas, not localhost)
-  let uri = process.env.MONGODB_URI;
-
-  // If MONGODB_URI points to localhost, use Atlas instead (this is what the site uses)
-  if (!uri || uri.includes('localhost') || uri.includes('127.0.0.1')) {
-    // Use MongoDB Atlas connection string (this is what the production site uses)
-    uri = 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
-    if (process.env.MONGODB_URI && (process.env.MONGODB_URI.includes('localhost') || process.env.MONGODB_URI.includes('127.0.0.1'))) {
-      log('⚠️  .env.local points to localhost, using Atlas connection instead (this matches the site)', 'yellow');
-    } else {
-      log('⚠️  MONGODB_URI not found, using Atlas connection from scripts', 'yellow');
-    }
+  let uri;
+  try {
+    uri = requireAuditMongoUri();
+  } catch (error) {
+    log(`Error: ${error.message}`, 'red');
+    process.exit(1);
   }
 
-  // Extract database name from URI or use default
-  uri = uri.includes('/chickenloop') ? uri : `${uri}/chickenloop`;
-
   await mongoose.connect(uri);
-  log('✅ Connected to MongoDB Atlas (production database)', 'green');
+  log('Connected to MongoDB (audit URI from MONGODB_AUDIT_URI)', 'green');
 
   return mongoose.connection.db;
 }

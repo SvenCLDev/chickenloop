@@ -9,7 +9,7 @@
 5. **Add Environment Variables** (after first deploy):
    - Go to **Settings** → **Environment Variables**
    - Add `MONGODB_URI` (your MongoDB connection string)
-   - Add `JWT_SECRET` = `2hxoXFr26ersairETgh8k0lBTC0fT2xR0YetVIuJxM8=`
+   - Add `JWT_SECRET` = `<JWT_SECRET>`
    - **Redeploy** from Deployments tab
 
 **That's it!** Your app will be live at `https://chickenloop.vercel.app` (or similar)

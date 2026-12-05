@@ -11,6 +11,7 @@
  */
 
 import '../loadEnvLocal';
+import { requireMigrationMongoUri } from '../lib/mongoEnv';
 import connectDB from '../../lib/db';
 import Company from '../../models/Company';
 import User from '../../models/User';
@@ -368,6 +369,8 @@ async function main(): Promise<void> {
     console.log('[migration] Dry run — loading CSVs only, no DB writes.\n');
   } else {
     console.log('[migration] Persist mode (DRY_RUN=false).\n');
+    // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+    process.env.MONGODB_URI = requireMigrationMongoUri();
     await connectDB();
   }
 

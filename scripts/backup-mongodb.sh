@@ -6,7 +6,8 @@
 set -e
 
 # Configuration
-DB_NAME="chickenloop"
+# Local mongodump only — development database name (never production "chickenloop")
+DB_NAME="chickenloop_dev"
 BACKUP_DIR="./backups"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_NAME="chickenloop_backup_${TIMESTAMP}"

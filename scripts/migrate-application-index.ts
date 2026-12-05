@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import './loadEnvLocal'; // must run before lib/db
+import { requireMigrationMongoUri } from './lib/mongoEnv';
 import connectDB from '../lib/db';
 import Application from '../models/Application';
 
@@ -15,6 +17,8 @@ async function migrateApplicationIndex() {
     console.log('Starting Application index migration...');
     
     // Connect to database
+    // connectDB reads MONGODB_URI: dev by default, explicit production-write URI only when authorised.
+    process.env.MONGODB_URI = requireMigrationMongoUri();
     await connectDB();
     console.log('✓ Connected to database');
 

@@ -3,6 +3,7 @@
 /**
  * MongoDB Restore Script (Node.js version)
  * Restores a backup created with backup-mongodb-node.js
+ * Target is always the development database (MONGODB_URI, chickenloop_dev).
  */
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -11,23 +12,9 @@ const path = require('path');
 const { execSync } = require('child_process');
 const mongoose = require('mongoose');
 
-// Load environment variables from .env.local
-const envPath = path.join(__dirname, '../.env.local');
-if (fs.existsSync(envPath)) {
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  envContent.split('\n').forEach(line => {
-    const match = line.match(/^([^=]+)=(.*)$/);
-    if (match && !match[1].startsWith('#')) {
-      const key = match[1].trim();
-      const value = match[2].trim().replace(/^["']|["']$/g, '');
-      if (!process.env[key]) {
-        process.env[key] = value;
-      }
-    }
-  });
-}
+const { requireDevMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
-const DB_NAME = 'chickenloop';
+const DB_NAME = 'chickenloop_dev';
 
 // Colors for console output
 const colors = {
@@ -42,12 +29,8 @@ function log(message, color = 'reset') {
 }
 
 async function connectDB() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) {
-    throw new Error('MONGODB_URI not found in .env.local');
-  }
-
-  const dbUri = uri.includes('/chickenloop') ? uri : `${uri}/chickenloop`;
+  // Restore never targets production: requires a validated chickenloop_dev URI.
+  const dbUri = requireDevMongoUri();
   await mongoose.connect(dbUri);
   log('✅ Connected to MongoDB', 'green');
   return mongoose.connection.db;
@@ -91,6 +74,9 @@ async function main() {
       log(`❌ Error: Backup file not found: ${backupFile}`, 'red');
       process.exit(1);
     }
+
+    // Fail closed before any prompt/extraction if the target is not chickenloop_dev.
+    requireDevMongoUri();
 
     log('🔄 MongoDB Restore Script (Node.js)', 'green');
     log('=====================================\n');

@@ -1,37 +1,14 @@
 
+import './loadEnvLocal';
+import { requireAuditMongoUri, redactMongoUri } from './lib/mongoEnv';
 import mongoose from 'mongoose';
-import * as fs from 'fs';
-import * as path from 'path';
 
-// Parse .env.local manually
-function loadEnv() {
-    try {
-        const envPath = path.resolve(process.cwd(), '.env.local');
-        if (fs.existsSync(envPath)) {
-            const content = fs.readFileSync(envPath, 'utf-8');
-            content.split('\n').forEach(line => {
-                const match = line.match(/^([^=]+)=(.*)$/);
-                if (match) {
-                    const key = match[1].trim();
-                    const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-                    process.env[key] = value;
-                }
-            });
-        }
-    } catch { console.warn('⚠️ Could not load .env.local'); }
-}
-
-loadEnv();
 
 async function benchmark() {
-    const uri = process.env.MONGODB_URI;
-    if (!uri) {
-        console.error('❌ MONGODB_URI missing');
-        return;
-    }
+    const uri = requireAuditMongoUri();
 
     console.log('⏱️  Starting MongoDB Benchmark...');
-    console.log(`📡 URL: ${uri.replace(/:([^:@]+)@/, ':****@')}`);
+    console.log(`📡 URL: ${redactMongoUri(uri)}`);
 
     const startConnect = Date.now();
     try {

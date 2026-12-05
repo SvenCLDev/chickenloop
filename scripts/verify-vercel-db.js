@@ -1,32 +1,57 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
+/**
+ * Verify connectivity and list users using MONGODB_AUDIT_URI.
+ * Read-only audit: requires MONGODB_AUDIT_URI (production, chickenloop db).
+ * Never falls back to MONGODB_URI.
+ * Does not embed connection strings or assume a specific Atlas cluster.
+ */
 const mongoose = require('mongoose');
+const { requireAuditMongoUri, redactMongoUri } = require('./lib/bootstrapScriptEnv.cjs');
 
-// Expected connection string
-const EXPECTED_URI = 'mongodb+srv://chickenloop3845_db_user:msLBG6d6lscrfQYf@cluster042369.iggtazi.mongodb.net/chickenloop?appName=Cluster042369';
+let MONGODB_URI;
+try {
+  MONGODB_URI = requireAuditMongoUri();
+} catch (error) {
+  console.error('Error:', error.message);
+  process.exit(1);
+}
 
-const UserSchema = new mongoose.Schema({
-  email: String,
-  password: String,
-  role: String,
-  name: String,
-}, { timestamps: true });
+function hostFingerprint(uri) {
+  try {
+    const cleaned = uri.replace(/^mongodb(\+srv)?:\/\//i, '');
+    const at = cleaned.indexOf('@');
+    const hostPart = at >= 0 ? cleaned.slice(at + 1) : cleaned;
+    return hostPart.split('?')[0];
+  } catch {
+    return '(unparseable)';
+  }
+}
+
+const UserSchema = new mongoose.Schema(
+  {
+    email: String,
+    password: String,
+    role: String,
+    name: String,
+  },
+  { timestamps: true },
+);
 
 const User = mongoose.model('User', UserSchema);
 
 async function verifyDatabase() {
   try {
-    console.log('🔍 Verifying Database Connection...\n');
-    console.log('Expected URI:');
-    console.log(EXPECTED_URI.replace(/:[^:@]+@/, ':****@')); // Hide password
+    console.log('Verifying database connection via MONGODB_AUDIT_URI...\n');
+    console.log('URI (redacted):', redactMongoUri(MONGODB_URI));
+    console.log('Host/DB fingerprint:', hostFingerprint(MONGODB_URI));
     console.log('\n' + '='.repeat(80));
 
     console.log('\nConnecting to MongoDB...');
-    await mongoose.connect(EXPECTED_URI);
-    console.log('✅ Connected successfully!\n');
+    await mongoose.connect(MONGODB_URI);
+    console.log('Connected successfully!\n');
 
-    // Check users
     const users = await User.find().select('-password').sort({ createdAt: -1 });
-    console.log(`📊 Found ${users.length} user(s) in database:\n`);
+    console.log(`Found ${users.length} user(s) in database:\n`);
 
     users.forEach((user, index) => {
       console.log(`${index + 1}. ${user.name} (${user.email})`);
@@ -36,23 +61,22 @@ async function verifyDatabase() {
     });
 
     console.log('='.repeat(80));
-    console.log('\n✅ Verification Summary:');
-    console.log(`   - Database: chickenloop`);
-    console.log(`   - Cluster: cluster042369.iggtazi.mongodb.net`);
+    console.log('\nVerification summary:');
     console.log(`   - Users found: ${users.length}`);
-    console.log('\n💡 To verify Vercel is using the same database:');
-    console.log('   1. Visit https://cl1-ashen.vercel.app/login');
-    console.log(`   2. Try logging in with one of the emails above`);
-    console.log('   3. If login works, Vercel is connected to the same database ✅');
+    console.log(
+      '\nTo verify Vercel Production uses the intended production cluster,',
+    );
+    console.log(
+      'compare the Vercel MONGODB_URI host (dashboard) with chickenloop-db.iskyisd.mongodb.net',
+    );
+    console.log('Do not paste connection strings into the repository.');
 
     await mongoose.disconnect();
-    console.log('\n✅ Disconnected from MongoDB\n');
+    console.log('\nDisconnected from MongoDB\n');
   } catch (error) {
-    console.error('❌ Error:', error.message);
+    console.error('Error:', error.message);
     process.exit(1);
   }
 }
 
 verifyDatabase();
-
-

@@ -5,25 +5,11 @@
  * Usage (from chickenloop dir):
  *   npx tsx scripts/findJobsWithInvalidTitle.ts
  *
- * Loads MONGODB_URI from .env.local if present.
+ * Uses MONGODB_URI (must be chickenloop_dev); shell env takes precedence over .env.local.
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-
-// Load .env.local BEFORE importing db (db.ts checks MONGODB_URI at load time)
-const envPath = path.resolve(process.cwd(), '.env.local');
-if (fs.existsSync(envPath)) {
-  const content = fs.readFileSync(envPath, 'utf-8');
-  content.split('\n').forEach((line) => {
-    const match = line.match(/^([^=]+)=(.*)$/);
-    if (match) {
-      const key = match[1].trim();
-      const value = match[2].trim().replace(/^['"]|['"]$/g, '');
-      process.env[key] = value;
-    }
-  });
-}
+import './loadEnvLocal'; // must run before lib/db (db.ts checks MONGODB_URI at load time)
+import { requireDevMongoUri } from './lib/mongoEnv';
 
 function hasInvalidTitle(title: unknown): boolean {
   if (title == null) return true;
@@ -32,10 +18,7 @@ function hasInvalidTitle(title: unknown): boolean {
 }
 
 async function main() {
-  if (!process.env.MONGODB_URI) {
-    console.error('Error: MONGODB_URI not set. Ensure .env.local exists with MONGODB_URI.');
-    process.exit(1);
-  }
+  requireDevMongoUri(); // fail closed unless MONGODB_URI targets chickenloop_dev
 
   const { default: connectDB } = await import('../lib/db');
   const { default: Job } = await import('../models/Job');
