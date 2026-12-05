@@ -470,3 +470,62 @@ export function andWithEnforcedPubliclyActiveJobFilter(
   }
   return { $and: [eligibility, query] };
 }
+
+/**
+ * Soft-expired public detail: job is not explicitly unpublished, but fails publicly-active
+ * date rules under grandfather mode when `JOB_EXPIRY_ENFORCE` is on.
+ * When the flag is off, always false (legacy detail behaviour).
+ * Unpublished jobs are not soft-expired — callers keep existing 404/preview handling.
+ */
+export function isPublishedJobSoftExpired(
+  job: Pick<JobValidityFields, 'published' | 'validThrough' | 'closesAt'>,
+  now: Date = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!isJobExpiryEnforcementEnabled(env)) {
+    return false;
+  }
+  if (job.published === false) {
+    return false;
+  }
+  return !isJobPubliclyActive(
+    {
+      published: true,
+      validThrough: job.validThrough,
+      closesAt: job.closesAt,
+    },
+    now,
+    { legacyMode: 'grandfather' },
+  );
+}
+
+/**
+ * Whether a job may accept a new public application.
+ * When enforcement is off: only unpublished jobs are rejected (legacy).
+ * When on: requires publicly-active under grandfather mode.
+ */
+export function canAcceptPublicApplication(
+  job: Pick<JobValidityFields, 'published' | 'validThrough' | 'closesAt'>,
+  now: Date = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (job.published === false) {
+    return false;
+  }
+  if (!isJobExpiryEnforcementEnabled(env)) {
+    return true;
+  }
+  return isJobPubliclyActive(
+    {
+      published: true,
+      validThrough: job.validThrough,
+      closesAt: job.closesAt,
+    },
+    now,
+    { legacyMode: 'grandfather' },
+  );
+}
+
+export const JOB_EXPIRED_CODE = 'JOB_EXPIRED' as const;
+export const JOB_EXPIRED_MESSAGE =
+  'This position is no longer available.';

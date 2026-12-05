@@ -10,6 +10,8 @@ interface JobApplySectionProps {
   jobId: string;
   companyName?: string;
   jobPublished?: boolean;
+  /** Server-derived: false when unpublished or soft-expired under JOB_EXPIRY_ENFORCE */
+  jobAcceptingApplications?: boolean;
   applyViaATS?: boolean;
   applyByEmail?: boolean;
   applyByWebsite?: boolean;
@@ -24,6 +26,7 @@ export default function JobApplySection({
   jobId,
   companyName,
   jobPublished = true,
+  jobAcceptingApplications = true,
   applyViaATS = true,
   applyByEmail,
   applyByWebsite,
@@ -167,8 +170,8 @@ export default function JobApplySection({
     // Must be a job seeker
     if (!user || user.role !== 'job-seeker') return false;
     
-    // Job must be published
-    if (jobPublished !== true) return false;
+    // Job must be published and accepting applications (server soft-expiry gate)
+    if (jobPublished !== true || jobAcceptingApplications !== true) return false;
     
     // CV must exist and be published (cv.published !== false)
     if (!cv || cv.published === false) return false;
@@ -184,7 +187,7 @@ export default function JobApplySection({
     
     // Allow if no application or status is 'withdrawn'
     return applicationStatus === null || applicationStatus === 'withdrawn';
-  }, [user, jobPublished, cv, applicationStatus, applyViaATS, isRecruiterView]);
+  }, [user, jobPublished, jobAcceptingApplications, cv, applicationStatus, applyViaATS, isRecruiterView]);
 
   // Determine the reason why user cannot apply (for helper text)
   const getCannotApplyReason = useMemo(() => {
@@ -235,13 +238,13 @@ export default function JobApplySection({
       }
     }
 
-    // Job not published (shouldn't happen if we're on the page, but handle it)
-    if (jobPublished !== true) {
+    // Job not published / soft-expired (shouldn't happen if we're on the page, but handle it)
+    if (jobPublished !== true || jobAcceptingApplications !== true) {
       return 'This job is no longer available';
     }
 
     return null; // Can apply
-  }, [user, jobPublished, cv, applicationStatus, checkingApplication, loadingCv, applyViaATS, isRecruiterView]);
+  }, [user, jobPublished, jobAcceptingApplications, cv, applicationStatus, checkingApplication, loadingCv, applyViaATS, isRecruiterView]);
 
   const handleOpenApplicationModal = () => {
     // Prevent execution for recruiters
@@ -374,8 +377,8 @@ export default function JobApplySection({
         error={applicationError}
       />
 
-      {/* External Application Methods */}
-      {(applyByEmail || applyByWebsite || applyByWhatsApp) && (
+      {/* External Application Methods — hidden when job is not accepting applications */}
+      {jobAcceptingApplications && (applyByEmail || applyByWebsite || applyByWhatsApp) && (
         <>
           {user && user.role === 'job-seeker' && (
             <p className="text-sm text-gray-600 mb-3">Or apply directly:</p>

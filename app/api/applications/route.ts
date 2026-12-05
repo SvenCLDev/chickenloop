@@ -9,6 +9,12 @@ import { getCandidateAppliedEmail, getRecruiterContactedEmail } from '@/lib/emai
 import { guardAgainstRecruiterNotesLeak } from '@/lib/applicationUtils';
 import { ApplicationStatus } from '@/lib/applicationStatusTransitions';
 import mongoose from 'mongoose';
+import {
+  JOB_EXPIRED_CODE,
+  JOB_EXPIRED_MESSAGE,
+  andWithEnforcedPubliclyActiveJobFilter,
+  canAcceptPublicApplication,
+} from '@/lib/jobs/jobValidity';
 
 // GET - Get applications
 // For job seekers: Check if user has applied to a specific job (requires jobId query param)
@@ -191,7 +197,12 @@ export async function POST(request: NextRequest) {
       }
 
       // Verify job exists and get recruiter ID
-      const job = await Job.findById(jobId).populate('companyId', 'name');
+      // Ignore any client-supplied validity / published fields — eligibility is server-side only.
+      const job = await Job.findById(jobId)
+        .select(
+          'published validThrough closesAt recruiter title city companyId applyViaATS',
+        )
+        .populate('companyId', 'name');
       if (!job) {
         return NextResponse.json({ error: 'Job not found' }, { status: 404 });
       }
@@ -199,6 +210,23 @@ export async function POST(request: NextRequest) {
       // Check if job is published
       if (job.published === false) {
         return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+      }
+
+      const eligibilityNow = new Date();
+      if (
+        !canAcceptPublicApplication(
+          {
+            published: job.published,
+            validThrough: job.validThrough,
+            closesAt: job.closesAt,
+          },
+          eligibilityNow,
+        )
+      ) {
+        return NextResponse.json(
+          { error: JOB_EXPIRED_MESSAGE, code: JOB_EXPIRED_CODE },
+          { status: 410 },
+        );
       }
 
       const recruiterId = job.recruiter;
@@ -279,7 +307,31 @@ export async function POST(request: NextRequest) {
 
       // Declare application variable early so we can assign to it in different branches
       let application: any = null;
-      const now = new Date();
+      const now = eligibilityNow;
+
+      // Race guard: re-check eligibility in Mongo immediately before mutate/create.
+      // When JOB_EXPIRY_ENFORCE is off this is still published $ne false; when on, full grandfather filter.
+      const stillEligible = await Job.findOne(
+        andWithEnforcedPubliclyActiveJobFilter(
+          { _id: jobObjectId, published: { $ne: false } },
+          now,
+        ),
+      )
+        .select('_id')
+        .lean();
+
+      if (!stillEligible) {
+        const latest = await Job.findById(jobObjectId)
+          .select('published validThrough closesAt')
+          .lean();
+        if (!latest || latest.published === false) {
+          return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+        }
+        return NextResponse.json(
+          { error: JOB_EXPIRED_MESSAGE, code: JOB_EXPIRED_CODE },
+          { status: 410 },
+        );
+      }
 
       // Check if there's a general contact (jobId is null) from this recruiter
       // This is different from a job-specific application - it's when a recruiter contacts

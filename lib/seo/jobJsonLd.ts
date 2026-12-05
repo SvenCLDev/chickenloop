@@ -11,6 +11,10 @@
 
 import { stripHtmlToText } from '@/lib/sanitizeText';
 import { getCountryCodeFromName } from '@/lib/countryUtils';
+import {
+  canAcceptPublicApplication,
+  isJobExpiryEnforcementEnabled,
+} from '@/lib/jobs/jobValidity';
 
 interface JobForJsonLd {
   _id: string;
@@ -22,7 +26,9 @@ interface JobForJsonLd {
   salary?: string;
   type: string;
   datePosted?: string | Date;
-  validThrough?: string | Date;
+  validThrough?: string | Date | null;
+  closesAt?: string | Date | null;
+  published?: boolean;
   createdAt?: string | Date;
   companyId?: {
     name?: string;
@@ -33,6 +39,32 @@ interface JobForJsonLd {
   legacy?: { originalCompanyText?: string };
   applicationWebsite?: string;
   applicationEmail?: string;
+}
+
+/**
+ * Whether a public detail page should emit JobPosting JSON-LD.
+ * When `JOB_EXPIRY_ENFORCE` is off: emit for any job that is not explicitly unpublished
+ * (legacy). When on: only for publicly-active jobs under grandfather mode.
+ * Does not fabricate validThrough for grandfathered jobs — callers still pass real fields
+ * into {@link buildJobJsonLd}.
+ */
+export function shouldEmitPublicJobPostingJsonLd(
+  job: Pick<JobForJsonLd, 'published' | 'validThrough' | 'closesAt'> | null | undefined,
+  now: Date = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!job) return false;
+  if (job.published === false) return false;
+  if (!isJobExpiryEnforcementEnabled(env)) return true;
+  return canAcceptPublicApplication(
+    {
+      published: job.published,
+      validThrough: job.validThrough,
+      closesAt: job.closesAt,
+    },
+    now,
+    env,
+  );
 }
 
 /**
@@ -105,7 +137,7 @@ export function buildJobJsonLd(job: JobForJsonLd | null, jobUrl?: string): objec
   if (!datePosted || datePosted.length < 10) {
     return null; // Defensive: never output invalid datePosted
   }
-  const validThrough = normalizeDate(job.validThrough) ?? undefined;
+  const validThrough = normalizeDate(job.validThrough ?? undefined) ?? undefined;
 
   // Map our Job.type values to Google Jobs employmentType (schema.org)
   // Valid values: FULL_TIME, PART_TIME, CONTRACT, TEMPORARY, INTERNSHIP, SEASONAL, OTHER

@@ -8,6 +8,7 @@ import { getAllInsightSlugs } from '@/lib/insightsConfig';
 import { getPublishedCareerAdviceArticles } from '@/lib/careerAdviceServer';
 import { getSiteUrl } from '@/lib/siteUrl';
 import { locales } from '@/i18n/routing';
+import { andWithEnforcedPubliclyActiveJobFilter } from '@/lib/jobs/jobValidity';
 
 function withLocales(path: string): MetadataRoute.Sitemap {
   const baseUrl = getSiteUrl();
@@ -79,9 +80,17 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   try {
     await connectDB();
 
+    // Evaluate flag at request time. When JOB_EXPIRY_ENFORCE is on, exclude expired jobs
+    // via grandfather publicly-active filter in Mongo (not JS post-filter).
+    const sitemapNow = new Date();
+    const jobSitemapQuery = andWithEnforcedPubliclyActiveJobFilter(
+      { published: { $ne: false } },
+      sitemapNow,
+    );
+
     const [companies, jobs, careerAdviceArticles] = await Promise.all([
       Company.find({}).select('_id name address updatedAt').lean(),
-      Job.find({ published: { $ne: false } }).select('_id title country updatedAt').lean(),
+      Job.find(jobSitemapQuery).select('_id title country updatedAt').lean(),
       getPublishedCareerAdviceArticles(),
     ]);
 

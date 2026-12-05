@@ -5,7 +5,7 @@ import type { Metadata } from 'next';
 import Navbar from '@/app/components/Navbar';
 import ShareJobButton from '@/app/components/ShareJobButton';
 import { getCountryNameFromCode } from '@/lib/countryUtils';
-import { buildJobJsonLd } from '@/lib/seo/jobJsonLd';
+import { buildJobJsonLd, shouldEmitPublicJobPostingJsonLd } from '@/lib/seo/jobJsonLd';
 import { getCompanyUrl } from '@/lib/companySlug';
 import { generateJobSlug, generateCountrySlug, generateJobUrlPath, getCountryValuesForSlug, parseJobSlug, jobIdSlugSuffix, getJobUrl, pickOldestJobMatch } from '@/lib/jobSlug';
 import { stripHtmlToText } from '@/lib/sanitizeText';
@@ -33,6 +33,14 @@ import { verifyToken } from '@/lib/jwt';
 import { JOB_CATEGORIES } from '@/lib/jobCategories';
 import { getEmploymentTypeLabel } from '@/lib/employmentTypes';
 import { getExperienceLevelLabel } from '@/lib/experienceLevels';
+import {
+  isPublishedJobSoftExpired,
+  canAcceptPublicApplication,
+} from '@/lib/jobs/jobValidity';
+import {
+  buildOtherJobsAtCompanyQuery,
+  buildOtherJobsInCountryQuery,
+} from '@/lib/jobs/relatedPublicJobsQuery';
 
 // Reuse interfaces from existing job details page
 export interface CompanyInfo {
@@ -97,6 +105,7 @@ interface Job {
   updatedAt?: Date | string;
   datePosted?: Date | string;
   validThrough?: Date | string;
+  closesAt?: Date | string | null;
   companyId?: CompanyInfo;
   spam?: 'yes' | 'no';
   published?: boolean;
@@ -505,21 +514,18 @@ export interface OtherJobForCard {
 
 /**
  * Fetch other published jobs at the same company (excluding the current job).
+ * When JOB_EXPIRY_ENFORCE is on, expired jobs are excluded via grandfather eligibility.
  * Returns jobs in a shape suitable for JobCard.
  */
 async function getOtherJobsAtCompany(
   currentJobId: string,
-  companyId: string | undefined
+  companyId: string | undefined,
+  now: Date = new Date(),
 ): Promise<OtherJobForCard[]> {
   if (!companyId) return [];
   try {
     await connectDB();
-    const companyObjId = new mongoose.Types.ObjectId(companyId);
-    const others = await Job.find({
-      companyId: companyObjId,
-      _id: { $ne: new mongoose.Types.ObjectId(currentJobId) },
-      published: { $ne: false },
-    })
+    const others = await Job.find(buildOtherJobsAtCompanyQuery(currentJobId, companyId, now))
       .select('_id title city country pictures featured')
       .populate('companyId', 'name')
       .sort({ createdAt: -1 })
@@ -576,21 +582,18 @@ async function getCareerAdviceForFill(limit: number): Promise<CareerAdviceForCar
 
 /**
  * Fetch other published jobs in the same country (excluding the current job).
+ * When JOB_EXPIRY_ENFORCE is on, expired jobs are excluded via grandfather eligibility.
  * Returns up to 3 most recent jobs in a shape suitable for JobCard.
  */
 async function getOtherJobsInCountry(
   currentJobId: string,
-  country: string | null | undefined
+  country: string | null | undefined,
+  now: Date = new Date(),
 ): Promise<OtherJobForCard[]> {
   if (!country || typeof country !== 'string' || !country.trim()) return [];
   try {
     await connectDB();
-    const normalizedCountry = country.trim().toUpperCase();
-    const others = await Job.find({
-      country: normalizedCountry,
-      _id: { $ne: new mongoose.Types.ObjectId(currentJobId) },
-      published: { $ne: false },
-    })
+    const others = await Job.find(buildOtherJobsInCountryQuery(currentJobId, country, now))
       .select('_id title city country pictures featured')
       .populate('companyId', 'name')
       .sort({ createdAt: -1 })
@@ -638,9 +641,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     const headersList = await headers();
     const siteOrigin = getSiteOriginForMetadata(headersList);
 
+    const metadataNow = new Date();
     const [job, jobImages] = await Promise.all([
       Job.findById(jobId)
-        .select('title description city country published pictures type companyId')
+        .select('title description city country published pictures type companyId validThrough closesAt')
         .populate('companyId', 'name')
         .lean(),
       JobImage.find({ jobId: new mongoose.Types.ObjectId(jobId) })
@@ -653,10 +657,22 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     }
 
     const isUnpublished = (job as { published?: boolean }).published === false;
+    const softExpired = isPublishedJobSoftExpired(
+      {
+        published: (job as { published?: boolean }).published,
+        validThrough: (job as { validThrough?: Date | string | null }).validThrough,
+        closesAt: (job as { closesAt?: Date | string | null }).closesAt,
+      },
+      metadataNow,
+    );
+    // Soft-expired published jobs stay on the same canonical URL with noindex,follow.
+    // Unpublished admin preview stays noindex,nofollow. Active jobs keep default indexing.
     const robots =
       isUnpublished && adminPreview
         ? { index: false as const, follow: false as const }
-        : undefined;
+        : softExpired
+          ? { index: false as const, follow: true as const }
+          : undefined;
 
     const companyName =
       job.companyId && typeof job.companyId === 'object' && 'name' in job.companyId
@@ -775,20 +791,39 @@ export default async function CanonicalJobDetailPage({ params }: PageProps) {
   // Featured state: for Job actions (only shown to job owner)
   const isFeatured = !!(job.featuredUntil && new Date(job.featuredUntil) >= new Date());
 
+  // Consistent request timestamp for soft-expiry / related-job / JSON-LD decisions
+  const now = new Date();
+  const isSoftExpired = isPublishedJobSoftExpired(
+    {
+      published: job.published,
+      validThrough: job.validThrough,
+      closesAt: job.closesAt,
+    },
+    now,
+  );
+  const jobAcceptingApplications = canAcceptPublicApplication(
+    {
+      published: job.published,
+      validThrough: job.validThrough,
+      closesAt: job.closesAt,
+    },
+    now,
+  );
+
   // Generate current URL for JSON-LD (server-side)
   const headersList = await headers();
   const host = headersList.get('host') || 'chickenloop.vercel.app';
   const protocol = headersList.get('x-forwarded-proto') || 'https';
   const currentUrl = `${protocol}://${host}${canonicalPath}`;
 
-  // Generate JSON-LD for Google Jobs
-  // Convert null country to undefined for buildJobJsonLd
+  // Generate JSON-LD for Google Jobs — omit unpublished and soft-expired when enforce is on
   const jobForJsonLd = {
     ...job,
     country: job.country ?? undefined,
   };
-  const jsonLd =
-    job.published !== false ? buildJobJsonLd(jobForJsonLd, currentUrl) : null;
+  const jsonLd = shouldEmitPublicJobPostingJsonLd(jobForJsonLd, now)
+    ? buildJobJsonLd(jobForJsonLd, currentUrl)
+    : null;
 
   const companyDescriptionText = stripHtmlToText(job.companyId?.description);
   const companyDescriptionShort = companyDescriptionText
@@ -797,14 +832,14 @@ export default async function CanonicalJobDetailPage({ params }: PageProps) {
 
   // Other jobs at same company (for section below main card); skip section if none
   const companyIdStr = job.companyId?.id ?? job.companyId?._id;
-  const otherJobs = await getOtherJobsAtCompany(job._id, companyIdStr);
+  const otherJobs = await getOtherJobsAtCompany(job._id, companyIdStr, now);
   const careerAdviceFill =
     otherJobs.length >= 1 && otherJobs.length <= 2
       ? await getCareerAdviceForFill(3 - otherJobs.length)
       : [];
 
   // Other jobs in same country (limit 3, most recent)
-  const otherJobsInCountry = await getOtherJobsInCountry(job._id, job.country);
+  const otherJobsInCountry = await getOtherJobsInCountry(job._id, job.country, now);
   const countryDisplayName = job.country ? getCountryNameFromCode(job.country) || job.country : 'this country';
 
   // When "Other jobs at [company]" is skipped, show Career Advice section (3 most recent) below "Other jobs in [country]"
@@ -829,8 +864,8 @@ export default async function CanonicalJobDetailPage({ params }: PageProps) {
         />
       ) : null}
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-cyan-50">
-        {/* Google Jobs JSON-LD — omit for unpublished jobs (admin preview) */}
-        {jsonLd && job.published !== false && (
+        {/* Google Jobs JSON-LD — omit for unpublished / soft-expired (when enforce on) */}
+        {jsonLd && (
           <script
             type="application/ld+json"
             dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
@@ -853,6 +888,22 @@ export default async function CanonicalJobDetailPage({ params }: PageProps) {
             role="status"
           >
             This job is <strong>not published</strong>. Only you (admin) can view this page.
+          </div>
+        )}
+
+        {isSoftExpired && (
+          <div
+            className="mb-4 p-4 rounded-md border border-gray-300 bg-gray-50 text-gray-800 text-sm"
+            role="status"
+          >
+            <p className="font-medium">This position is no longer available.</p>
+            <p className="mt-1">
+              You can{' '}
+              <Link href="/jobs" className="text-blue-600 hover:text-blue-800 font-semibold underline">
+                browse our current vacancies
+              </Link>{' '}
+              to find other opportunities.
+            </p>
           </div>
         )}
 
@@ -1086,27 +1137,40 @@ export default async function CanonicalJobDetailPage({ params }: PageProps) {
               </div>
             )}
 
-            {/* How to Apply Section */}
+            {/* How to Apply Section — disabled for soft-expired jobs when enforce is on */}
             <div className="mb-6">
               <h2 className="text-2xl font-bold text-gray-900 mb-3">How to Apply</h2>
-              
-              <JobApplySection
-                jobId={job._id}
-                companyName={job.company}
-                jobPublished={job.published !== false}
-                applyViaATS={job.applyViaATS}
-                applyByEmail={job.applyByEmail}
-                applyByWebsite={job.applyByWebsite}
-                applyByWhatsApp={job.applyByWhatsApp}
-                applicationEmail={job.applicationEmail}
-                applicationWebsite={job.applicationWebsite}
-                applicationWhatsApp={job.applicationWhatsApp}
-                isRecruiterView={isRecruiterView}
-              />
 
-              <p className="mt-4 text-sm text-gray-500 italic">
-                Please mention that you found this job on chickenloop.com
-              </p>
+              {jobAcceptingApplications ? (
+                <>
+                  <JobApplySection
+                    jobId={job._id}
+                    companyName={job.company}
+                    jobPublished={job.published !== false}
+                    jobAcceptingApplications={jobAcceptingApplications}
+                    applyViaATS={job.applyViaATS}
+                    applyByEmail={job.applyByEmail}
+                    applyByWebsite={job.applyByWebsite}
+                    applyByWhatsApp={job.applyByWhatsApp}
+                    applicationEmail={job.applicationEmail}
+                    applicationWebsite={job.applicationWebsite}
+                    applicationWhatsApp={job.applicationWhatsApp}
+                    isRecruiterView={isRecruiterView}
+                  />
+
+                  <p className="mt-4 text-sm text-gray-500 italic">
+                    Please mention that you found this job on chickenloop.com
+                  </p>
+                </>
+              ) : (
+                <p className="text-gray-700">
+                  Applications are closed for this position.{' '}
+                  <Link href="/jobs" className="text-blue-600 hover:text-blue-800 font-semibold underline">
+                    Browse current vacancies
+                  </Link>
+                  .
+                </p>
+              )}
             </div>
 
             <TalentNetworkJobDetailPromo jobId={job._id} />
