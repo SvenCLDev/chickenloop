@@ -14,11 +14,14 @@
  * Side-effect DB writes remain check-then-act (not claim-conditional).
  *
  * Standalone Mongo: atomic findOneAndUpdate; no multi-doc transactions.
+ * Explicit connectDB() runs once at the start of processResendWebhookEvent,
+ * before ensure/claim — do not rely on reference bounce to connect later.
  * Reference notifications: best-effort / preferentially at-most-once after
  * durable bounce mark; check-then-send TOCTOU remains.
  */
 
 import crypto from 'crypto';
+import connectDB from '@/lib/db';
 import CampaignEmailLedger from '@/models/CampaignEmailLedger';
 import ResendWebhookEvent, {
   type IResendWebhookEvent,
@@ -762,6 +765,9 @@ export async function processResendWebhookEvent(params: {
   const incomingRecipient = extractRecipientEmail(params.event.data);
   const incomingBounceType = extractBounceType(params.event.data);
   const payloadFingerprint = buildResendWebhookPayloadFingerprint(params.event);
+
+  // Must succeed before any ResendWebhookEvent create/claim/find.
+  await connectDB();
 
   const ensured = await ensureWebhookEventRecord({
     svixId: params.svixId,

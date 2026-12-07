@@ -4,6 +4,12 @@
  * Phase 3C.4.6.2 — ownership, quarantine, lease renewal (in-memory atomic mock).
  * Does not prove real MongoDB concurrency.
  */
+
+jest.mock('@/lib/db', () => ({
+  __esModule: true,
+  default: jest.fn().mockResolvedValue(undefined),
+}));
+
 import {
   assertWebhookClaimOwnership,
   claimResendWebhookEvent,
@@ -14,6 +20,7 @@ import {
   type ProcessResendWebhookHooks,
   type ResendWebhookPayload,
 } from '@/lib/email/processResendWebhook';
+import connectDB from '@/lib/db';
 
 type StoreDoc = {
   svixId: string;
@@ -206,6 +213,7 @@ jest.mock('@/lib/email/recruiterEmailHealth', () => ({
 }));
 
 import CampaignEmailLedger from '@/models/CampaignEmailLedger';
+import ResendWebhookEvent from '@/models/ResendWebhookEvent';
 import { handleReferenceEmailBounce } from '@/lib/talentNetwork/handleReferenceEmailBounce';
 import {
   recordComplaint,
@@ -215,6 +223,7 @@ import {
 } from '@/lib/email/recruiterEmailHealth';
 import { isRecruiterEmailSuppressedForCampaign } from '@/models/RecruiterEmailHealth';
 
+const mockedConnectDB = connectDB as jest.Mock;
 const mockedLedger = CampaignEmailLedger as unknown as {
   findOne: jest.Mock;
   updateOne: jest.Mock;
@@ -231,12 +240,65 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
   beforeEach(() => {
     store.clear();
     jest.clearAllMocks();
+    mockedConnectDB.mockResolvedValue(undefined);
     mockedLedger.findOne.mockResolvedValue({
       _id: 'led1',
       status: 'submitted',
       providerMessageId: 're_1',
     });
     mockedLedger.updateOne.mockResolvedValue({ modifiedCount: 1 });
+  });
+
+  describe('explicit MongoDB connection', () => {
+    it('awaits connectDB before the first ResendWebhookEvent create', async () => {
+      await processResendWebhookEvent({
+        svixId: 'svix_conn_order',
+        event: deliveredEvent(),
+      });
+
+      expect(mockedConnectDB).toHaveBeenCalled();
+      expect(ResendWebhookEvent.create).toHaveBeenCalled();
+      expect(mockedConnectDB.mock.invocationCallOrder[0]).toBeLessThan(
+        (ResendWebhookEvent.create as jest.Mock).mock.invocationCallOrder[0],
+      );
+      expect(store.has('svix_conn_order')).toBe(true);
+    });
+
+    it('does not create or claim when connectDB fails', async () => {
+      mockedConnectDB.mockRejectedValueOnce(new Error('MongoServerSelectionError'));
+
+      await expect(
+        processResendWebhookEvent({
+          svixId: 'svix_conn_fail',
+          event: deliveredEvent(),
+        }),
+      ).rejects.toThrow(/MongoServerSelectionError/);
+
+      expect(store.has('svix_conn_fail')).toBe(false);
+      expect(ResendWebhookEvent.create).not.toHaveBeenCalled();
+      expect(ResendWebhookEvent.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('retries successfully after connectDB becomes available', async () => {
+      mockedConnectDB
+        .mockRejectedValueOnce(new Error('MongoNetworkError'))
+        .mockResolvedValue(undefined);
+
+      await expect(
+        processResendWebhookEvent({
+          svixId: 'svix_conn_retry',
+          event: deliveredEvent(),
+        }),
+      ).rejects.toThrow(/MongoNetworkError/);
+      expect(store.has('svix_conn_retry')).toBe(false);
+
+      const second = await processResendWebhookEvent({
+        svixId: 'svix_conn_retry',
+        event: deliveredEvent(),
+      });
+      expect(second.status).toBe('processed');
+      expect(store.get('svix_conn_retry')?.status).toBe('processed');
+    });
   });
 
   describe('H1 payload quarantine', () => {

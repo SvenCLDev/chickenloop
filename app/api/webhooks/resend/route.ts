@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Webhook } from 'svix';
+import connectDB from '@/lib/db';
 import {
   processResendWebhookEvent,
   type ResendWebhookPayload,
@@ -13,11 +14,15 @@ export const runtime = 'nodejs';
  *
  * HTTP semantics (Phase 3C.4.6.2):
  * - 200: processed | already_processed | quarantined (mismatch / legacy unverified)
- * - 503: busy (another worker holds lease) — provider should retry
+ * - 503: busy (another worker holds lease) or DB unavailable — provider should retry
  * - 500: processing failed / lost_claim — provider should retry
  * - 400: invalid signature or payload
  * Quarantined mismatches are ACK'd (200, retryable:false) so providers do not
  * hammer a permanently disagreeing payload; original event is unchanged.
+ *
+ * Svix verification runs before connectDB. Connection is established once per
+ * request before processResendWebhookEvent (which also awaits connectDB as a
+ * safety gate before the first event write).
  */
 export async function POST(request: NextRequest) {
   const secret = process.env.RESEND_WEBHOOK_SECRET?.trim();
@@ -52,6 +57,17 @@ export async function POST(request: NextRequest) {
     event = JSON.parse(payload) as ResendWebhookPayload;
   } catch {
     return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
+  }
+
+  try {
+    await connectDB();
+  } catch (err) {
+    console.error('[webhooks/resend] database connection failed', err);
+    // Do not ACK — provider should retry. No event create/claim attempted.
+    return NextResponse.json(
+      { received: false, error: 'Database unavailable', retryable: true },
+      { status: 503, headers: { 'Retry-After': '5' } },
+    );
   }
 
   try {
