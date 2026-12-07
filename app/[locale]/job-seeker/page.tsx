@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from 'react';
 import { useAuth } from '@/app/contexts/AuthContext';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useTranslations } from 'next-intl';
 import Navbar from '@/app/components/Navbar';
 import PageHeaderMarketingBanner from '@/components/marketing/PageHeaderMarketingBanner';
 import { jobsApi, cvApi, savedSearchesApi, applicationsApi, talentNetworkApi } from '@/lib/api';
@@ -11,23 +12,18 @@ import { ApplicationStatus, TERMINAL_STATES, getAllowedTransitions } from '@/lib
 import { isApplicationStatus } from '@/lib/domainTypes';
 import { getJobUrl } from '@/lib/jobSlug';
 import { JOB_CATEGORIES } from '@/lib/jobCategories';
-import { getEmploymentTypeLabel } from '@/lib/employmentTypes';
 import Link from 'next/link';
 import BoostModal from '@/app/components/BoostModal';
+import FavouriteJobsTable, {
+  type FavouriteJobRow,
+} from '@/app/components/FavouriteJobsTable';
 
-interface Job {
-  _id: string;
-  title: string;
-  description: string;
-  company: string;
-  city: string;
-  salary?: string;
-  type: string;
-  recruiter: {
+interface Job extends FavouriteJobRow {
+  description?: string;
+  recruiter?: {
     name: string;
     email: string;
   };
-  createdAt: string;
 }
 
 export default function JobSeekerDashboard() {
@@ -49,6 +45,7 @@ function JobSeekerDashboardClient() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const tFavourites = useTranslations('Favourites');
   const [favouriteJobs, setFavouriteJobs] = useState<Job[]>([]);
   const [cv, setCv] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -944,86 +941,26 @@ function JobSeekerDashboardClient() {
 
         {/* Favourite Jobs Section */}
         <div className="mb-8">
-          <h2 className="text-3xl font-bold text-gray-900 mb-6">My Favourite Jobs</h2>
-          {favouriteJobs.length === 0 ? (
-            <div className="bg-white rounded-lg shadow-md p-8 text-center">
-              <p className="text-gray-600">You haven't added any jobs to your favourites yet.</p>
-              <p className="text-gray-500 text-sm mt-2">
-                Click "Add to Favourites" on any job listing to save it here.
-              </p>
-            </div>
-          ) : (
-            <div className="bg-white rounded-lg shadow-md overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Title
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Company
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Location
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Type
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Salary
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Posted
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {favouriteJobs.map((job) => (
-                      <tr key={job._id}>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
-                          <Link
-                            href={getJobUrl(job)}
-                            className="text-blue-600 hover:text-blue-900 hover:underline"
-                          >
-                            {job.title}
-                          </Link>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {job.company}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {job.city}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          <span className="px-2 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">
-                            {getEmploymentTypeLabel(job.type)}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {job.salary || '-'}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                          {new Date(job.createdAt).toLocaleDateString()}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                          <button
-                            onClick={() => handleRemoveFavourite(job._id)}
-                            className="text-red-600 hover:text-red-900"
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+          <h2 className="text-3xl font-bold text-gray-900 mb-6">
+            {tFavourites('sectionTitle')}
+          </h2>
+          <FavouriteJobsTable
+            jobs={favouriteJobs}
+            onRemove={handleRemoveFavourite}
+            labels={{
+              title: tFavourites('columnTitle'),
+              company: tFavourites('columnCompany'),
+              location: tFavourites('columnLocation'),
+              type: tFavourites('columnType'),
+              salary: tFavourites('columnSalary'),
+              posted: tFavourites('columnPosted'),
+              actions: tFavourites('columnActions'),
+              expired: tFavourites('expired'),
+              remove: tFavourites('remove'),
+              emptyTitle: tFavourites('emptyTitle'),
+              emptyHint: tFavourites('emptyHint'),
+            }}
+          />
         </div>
 
         {/* Feedback Section */}

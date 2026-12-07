@@ -136,5 +136,19 @@
     "submitting": "Sending...",
     "success": "Thanks! Your message has been sent.",
     "error": "Something went wrong. Please try again or email hello@chickenloop.com."
+  },
+  "Favourites": {
+    "sectionTitle": "My Favourite Jobs",
+    "emptyTitle": "You haven't added any jobs to your favourites yet.",
+    "emptyHint": "Click \"Add to Favourites\" on any job listing to save it here.",
+    "columnTitle": "Title",
+    "columnCompany": "Company",
+    "columnLocation": "Location",
+    "columnType": "Type",
+    "columnSalary": "Salary",
+    "columnPosted": "Posted",
+    "columnActions": "Actions",
+    "expired": "Expired",
+    "remove": "Remove"
   }
 }

@@ -4,6 +4,7 @@ import User from '@/models/User';
 import Job from '@/models/Job';
 import { requireRole } from '@/lib/auth';
 import mongoose from 'mongoose';
+import { mapFavouriteJobForResponse } from '@/lib/jobs/favouriteJobsResponse';
 
 // GET - Get all favourite jobs for the current user (job seekers only)
 export async function GET(request: NextRequest) {
@@ -11,136 +12,89 @@ export async function GET(request: NextRequest) {
     const user = await requireRole(request, ['job-seeker']);
     await connectDB();
 
-    const userData = await User.findById(user.userId).populate('favouriteJobs');
+    const userData = await User.findById(user.userId).select('favouriteJobs');
     if (!userData) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    // Initialize favouriteJobs if it doesn't exist
-    if (!userData.favouriteJobs) {
-      userData.favouriteJobs = [];
-    }
-
-    // Get all favourite jobs with populated recruiter and companyId
-    const favouriteJobIds = userData.favouriteJobs.map((id: any) => 
-      typeof id === 'object' ? id._id : id
+    // Read-only: never mutate or save favouriteJobs on GET
+    const favouriteJobIds = (userData.favouriteJobs || []).map((id: unknown) =>
+      typeof id === 'object' && id !== null && '_id' in (id as object)
+        ? (id as { _id: unknown })._id
+        : id,
     );
 
     const jobs = await Job.find({
       _id: { $in: favouriteJobIds },
-      published: { $ne: false }, // Only get published jobs
+      published: { $ne: false }, // published + soft-expired published; exclude unpublished
     })
       .populate('recruiter', 'name email')
       .populate('companyId', 'name')
       .sort({ createdAt: -1 })
       .lean();
 
+    const now = new Date();
+
     // Optimize images: Select only one image per job (hero if exists, otherwise first)
-    let jobsWithData: any[];
+    let jobsWithData: ReturnType<typeof mapFavouriteJobForResponse>[];
     if (jobs.length > 0) {
       try {
         const db = mongoose.connection.db;
         if (db) {
           const jobImageCollection = db.collection('jobimages');
-          const jobIds = jobs.map((j: any) => j._id);
-          
-          // Batch-fetch all hero images in one query
-          const heroImages = await jobImageCollection.find({
-            jobId: { $in: jobIds },
-            isHero: true,
-          })
+          const jobIds = jobs.map((j) => j._id);
+
+          const heroImages = await jobImageCollection
+            .find({
+              jobId: { $in: jobIds },
+              isHero: true,
+            })
             .project({ jobId: 1, imageUrl: 1 })
             .maxTimeMS(3000)
             .toArray();
-          
-          // Create map: jobId -> hero image URL
+
           const heroImageMap = new Map<string, string>();
-          heroImages.forEach((img: any) => {
-            const jobIdStr = img.jobId.toString();
-            heroImageMap.set(jobIdStr, img.imageUrl);
+          heroImages.forEach((img) => {
+            const jobIdStr = String(img.jobId);
+            heroImageMap.set(jobIdStr, img.imageUrl as string);
           });
-          
-          // Map jobs with optimized images
-          jobsWithData = jobs.map((job: any) => {
-            const jobIdStr = job._id.toString();
+
+          jobsWithData = jobs.map((job) => {
+            const jobIdStr = String(job._id);
             let selectedImage: string | null = null;
-            
-            // Rule 1: If hero image exists, use it
+
             if (heroImageMap.has(jobIdStr)) {
               selectedImage = heroImageMap.get(jobIdStr)!;
-            } 
-            // Rule 2: Otherwise, use first image from Job.pictures array
-            else if (job.pictures && Array.isArray(job.pictures) && job.pictures.length > 0) {
+            } else if (job.pictures && Array.isArray(job.pictures) && job.pictures.length > 0) {
               selectedImage = job.pictures[0];
             }
-            
-            return {
-              _id: job._id,
-              id: job._id,
-              title: job.title,
-              description: job.description,
-              company: job.company,
-              city: job.city,
-              country: job.country,
-              salary: job.salary,
-              type: job.type,
-              languages: job.languages || [],
-              qualifications: job.qualifications || [],
-              sports: job.sports || [],
-              occupationalAreas: job.occupationalAreas || [],
-              pictures: selectedImage ? [selectedImage] : [], // Optimized: 0 or 1 image
-              recruiter: job.recruiter,
-              companyId: job.companyId,
-              createdAt: job.createdAt,
-              updatedAt: job.updatedAt,
-            };
+
+            return mapFavouriteJobForResponse(
+              job,
+              selectedImage ? [selectedImage] : [],
+              now,
+            );
           });
         } else {
-          // Fallback if db not available
-          jobsWithData = jobs.map((job: any) => ({
-            _id: job._id,
-            id: job._id,
-            title: job.title,
-            description: job.description,
-            company: job.company,
-            city: job.city,
-            country: job.country,
-            salary: job.salary,
-            type: job.type,
-            languages: job.languages || [],
-            qualifications: job.qualifications || [],
-            sports: job.sports || [],
-            occupationalAreas: job.occupationalAreas || [],
-            pictures: job.pictures || [],
-            recruiter: job.recruiter,
-            companyId: job.companyId,
-            createdAt: job.createdAt,
-            updatedAt: job.updatedAt,
-          }));
+          jobsWithData = jobs.map((job) =>
+            mapFavouriteJobForResponse(
+              job,
+              Array.isArray(job.pictures) ? job.pictures : [],
+              now,
+            ),
+          );
         }
-      } catch (imageError: any) {
-        console.error('[API /jobs/favourites] Image optimization error:', imageError.message);
-        // Fallback to original behavior if optimization fails
-        jobsWithData = jobs.map((job: any) => ({
-          _id: job._id,
-          id: job._id,
-          title: job.title,
-          description: job.description,
-          company: job.company,
-          city: job.city,
-          country: job.country,
-          salary: job.salary,
-          type: job.type,
-          languages: job.languages || [],
-          qualifications: job.qualifications || [],
-          sports: job.sports || [],
-          occupationalAreas: job.occupationalAreas || [],
-          pictures: job.pictures || [],
-          recruiter: job.recruiter,
-          companyId: job.companyId,
-          createdAt: job.createdAt,
-          updatedAt: job.updatedAt,
-        }));
+      } catch (imageError: unknown) {
+        const message =
+          imageError instanceof Error ? imageError.message : 'Unknown image error';
+        console.error('[API /jobs/favourites] Image optimization error:', message);
+        jobsWithData = jobs.map((job) =>
+          mapFavouriteJobForResponse(
+            job,
+            Array.isArray(job.pictures) ? job.pictures : [],
+            now,
+          ),
+        );
       }
     } else {
       jobsWithData = [];
@@ -158,7 +112,7 @@ export async function GET(request: NextRequest) {
     if (error instanceof Error && error.message === 'COMPANY_PROFILE_INCOMPLETE') {
       return NextResponse.json(
         { error: 'COMPANY_PROFILE_INCOMPLETE' },
-        { status: 403 }
+        { status: 403 },
       );
     }
     if (errorMessage === 'Forbidden') {
@@ -166,14 +120,7 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json(
       { error: errorMessage || 'Internal server error' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }
-
-
-
-
-
-
-

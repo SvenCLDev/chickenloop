@@ -136,5 +136,19 @@
     "submitting": "Wird gesendet…",
     "success": "Danke! Deine Nachricht wurde gesendet.",
     "error": "Etwas ist schiefgelaufen. Bitte versuche es erneut oder schreib an hello@chickenloop.com."
+  },
+  "Favourites": {
+    "sectionTitle": "Meine Favoriten",
+    "emptyTitle": "Du hast noch keine Jobs zu deinen Favoriten hinzugefügt.",
+    "emptyHint": "Klicke auf „Zu Favoriten hinzufügen“ bei einer Stellenanzeige, um sie hier zu speichern.",
+    "columnTitle": "Titel",
+    "columnCompany": "Unternehmen",
+    "columnLocation": "Ort",
+    "columnType": "Art",
+    "columnSalary": "Gehalt",
+    "columnPosted": "Veröffentlicht",
+    "columnActions": "Aktionen",
+    "expired": "Abgelaufen",
+    "remove": "Entfernen"
   }
 }
