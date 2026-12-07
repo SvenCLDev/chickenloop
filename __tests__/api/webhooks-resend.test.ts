@@ -10,12 +10,12 @@ jest.mock('svix', () => ({
   })),
 }));
 
-jest.mock('@/lib/talentNetwork/handleReferenceEmailBounce', () => ({
-  handleReferenceEmailBounce: jest.fn(),
+jest.mock('@/lib/email/processResendWebhook', () => ({
+  processResendWebhookEvent: jest.fn(),
 }));
 
 import { Webhook } from 'svix';
-import { handleReferenceEmailBounce } from '@/lib/talentNetwork/handleReferenceEmailBounce';
+import { processResendWebhookEvent } from '@/lib/email/processResendWebhook';
 
 describe('POST /api/webhooks/resend', () => {
   const originalSecret = process.env.RESEND_WEBHOOK_SECRET;
@@ -42,7 +42,7 @@ describe('POST /api/webhooks/resend', () => {
     });
   }
 
-  it('rejects invalid signatures', async () => {
+  it('rejects invalid signatures without processing', async () => {
     (Webhook as unknown as jest.Mock).mockImplementation(() => ({
       verify: () => {
         throw new Error('bad sig');
@@ -51,48 +51,124 @@ describe('POST /api/webhooks/resend', () => {
 
     const res = await POST(buildRequest('{}'));
     expect(res.status).toBe(400);
-    expect(handleReferenceEmailBounce).not.toHaveBeenCalled();
+    expect(processResendWebhookEvent).not.toHaveBeenCalled();
   });
 
-  it('handles email.bounced events (svix v2 verify returns undefined)', async () => {
-    // Svix v2: verify validates signature only and returns undefined
+  it('returns 200 when processed successfully', async () => {
     (Webhook as unknown as jest.Mock).mockImplementation(() => ({
       verify: () => undefined,
     }));
-    (handleReferenceEmailBounce as jest.Mock).mockResolvedValue({
-      ok: true,
-      outcome: 'updated',
+    (processResendWebhookEvent as jest.Mock).mockResolvedValue({
+      received: true,
+      status: 'processed',
+      outcome: 'campaign_updated',
+      scope: 'campaign',
     });
-
-    const body = JSON.stringify({
-      type: 'email.bounced',
-      data: { email_id: 're_123', bounce: { type: 'hard' } },
-    });
-    const res = await POST(buildRequest(body));
-    const json = await res.json();
-
-    expect(res.status).toBe(200);
-    expect(handleReferenceEmailBounce).toHaveBeenCalledWith({
-      resendMessageId: 're_123',
-      bounceType: 'hard',
-    });
-    expect(json.outcome).toBe('updated');
-  });
-
-  it('ignores unrelated event types', async () => {
-    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
-      verify: () => undefined,
-    }));
 
     const body = JSON.stringify({
       type: 'email.delivered',
-      data: { email_id: 're_123' },
+      data: { email_id: 're_123', to: ['a@example.com'] },
     });
     const res = await POST(buildRequest(body));
     const json = await res.json();
 
     expect(res.status).toBe(200);
-    expect(json.ignored).toBe(true);
-    expect(handleReferenceEmailBounce).not.toHaveBeenCalled();
+    expect(processResendWebhookEvent).toHaveBeenCalledWith({
+      svixId: 'msg_1',
+      event: {
+        type: 'email.delivered',
+        data: { email_id: 're_123', to: ['a@example.com'] },
+      },
+    });
+    expect(json.outcome).toBe('campaign_updated');
+  });
+
+  it('returns 200 for already_processed duplicates', async () => {
+    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
+      verify: () => undefined,
+    }));
+    (processResendWebhookEvent as jest.Mock).mockResolvedValue({
+      received: true,
+      status: 'already_processed',
+      outcome: 'campaign_updated',
+      scope: 'campaign',
+      duplicate: true,
+    });
+
+    const res = await POST(
+      buildRequest(JSON.stringify({ type: 'email.delivered', data: { email_id: 'x' } })),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('returns 200 for quarantined payload mismatch (no retry encouragement)', async () => {
+    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
+      verify: () => undefined,
+    }));
+    (processResendWebhookEvent as jest.Mock).mockResolvedValue({
+      received: true,
+      status: 'quarantined',
+      outcome: 'payload_mismatch',
+      scope: 'ignored',
+      retryable: false,
+    });
+
+    const res = await POST(
+      buildRequest(JSON.stringify({ type: 'email.bounced', data: { email_id: 'x' } })),
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.status).toBe('quarantined');
+  });
+
+  it('returns 503 Retry-After when claim is busy', async () => {
+    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
+      verify: () => undefined,
+    }));
+    (processResendWebhookEvent as jest.Mock).mockResolvedValue({
+      received: true,
+      status: 'busy',
+      outcome: 'claim_held',
+      scope: 'ignored',
+      retryable: true,
+    });
+
+    const res = await POST(
+      buildRequest(JSON.stringify({ type: 'email.delivered', data: { email_id: 'x' } })),
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('5');
+  });
+
+  it('returns 500 when processing reports failed (retryable)', async () => {
+    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
+      verify: () => undefined,
+    }));
+    (processResendWebhookEvent as jest.Mock).mockResolvedValue({
+      received: true,
+      status: 'failed',
+      outcome: 'processing_error',
+      scope: 'ignored',
+      retryable: true,
+    });
+
+    const res = await POST(
+      buildRequest(JSON.stringify({ type: 'email.bounced', data: { email_id: 'x' } })),
+    );
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.status).toBe('failed');
+  });
+
+  it('returns 500 when processor throws', async () => {
+    (Webhook as unknown as jest.Mock).mockImplementation(() => ({
+      verify: () => undefined,
+    }));
+    (processResendWebhookEvent as jest.Mock).mockRejectedValue(new Error('boom'));
+
+    const res = await POST(
+      buildRequest(JSON.stringify({ type: 'email.bounced', data: { email_id: 'x' } })),
+    );
+    expect(res.status).toBe(500);
   });
 });

@@ -1,24 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Webhook } from 'svix';
-import { handleReferenceEmailBounce } from '@/lib/talentNetwork/handleReferenceEmailBounce';
+import {
+  processResendWebhookEvent,
+  type ResendWebhookPayload,
+} from '@/lib/email/processResendWebhook';
 
 export const runtime = 'nodejs';
 
-const HANDLED_TYPES = new Set(['email.bounced', 'email.failed']);
-
-type ResendWebhookPayload = {
-  type?: string;
-  data?: {
-    email_id?: string;
-    bounce?: { type?: string; message?: string };
-    /** Some payloads nest failure info differently */
-    [key: string]: unknown;
-  };
-};
-
 /**
  * POST /api/webhooks/resend
- * Resend (Svix) webhook for delivery events. Correlates reference bounces to CV experience.
+ * Resend (Svix) webhook for delivery events.
+ *
+ * HTTP semantics (Phase 3C.4.6.2):
+ * - 200: processed | already_processed | quarantined (mismatch / legacy unverified)
+ * - 503: busy (another worker holds lease) — provider should retry
+ * - 500: processing failed / lost_claim — provider should retry
+ * - 400: invalid signature or payload
+ * Quarantined mismatches are ACK'd (200, retryable:false) so providers do not
+ * hammer a permanently disagreeing payload; original event is unchanged.
  */
 export async function POST(request: NextRequest) {
   const secret = process.env.RESEND_WEBHOOK_SECRET?.trim();
@@ -36,8 +35,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Missing Svix signature headers' }, { status: 400 });
   }
 
-  // Svix v2 verify() only validates the signature and returns undefined —
-  // the caller must JSON.parse the raw body (v1 used to return the parsed object).
   try {
     const wh = new Webhook(secret);
     wh.verify(payload, {
@@ -57,38 +54,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
   }
 
-  const type = event?.type;
-  if (!type || !HANDLED_TYPES.has(type)) {
-    return NextResponse.json({ received: true, ignored: true });
-  }
-
-  const messageId =
-    typeof event.data?.email_id === 'string' ? event.data.email_id : undefined;
-  if (!messageId) {
-    return NextResponse.json({ received: true, ignored: true, reason: 'no_email_id' });
-  }
-
-  const bounceType =
-    type === 'email.failed'
-      ? 'failed'
-      : typeof event.data?.bounce === 'object' &&
-          event.data.bounce &&
-          typeof (event.data.bounce as { type?: string }).type === 'string'
-        ? (event.data.bounce as { type: string }).type
-        : 'bounced';
-
   try {
-    const result = await handleReferenceEmailBounce({
-      resendMessageId: messageId,
-      bounceType,
+    const result = await processResendWebhookEvent({
+      svixId,
+      event,
     });
 
-    if (!result.ok) {
-      console.error('[webhooks/resend] bounce handler error', result.error);
-      return NextResponse.json({ error: result.error }, { status: 500 });
+    if (result.status === 'busy') {
+      return NextResponse.json(result, {
+        status: 503,
+        headers: { 'Retry-After': '5' },
+      });
     }
 
-    return NextResponse.json({ received: true, outcome: result.outcome });
+    if (result.status === 'failed') {
+      return NextResponse.json(result, { status: 500 });
+    }
+
+    // processed | already_processed | quarantined
+    return NextResponse.json(result, { status: 200 });
   } catch (err) {
     console.error('[webhooks/resend] handler threw', err);
     return NextResponse.json({ error: 'Internal error' }, { status: 500 });
