@@ -109,8 +109,12 @@ function readRequiredEnv(name: string): string {
 }
 
 /**
- * Approved hosts for chickenloop_dev: localhost / 127.0.0.1, plus optional
- * MONGODB_DEV_ALLOWED_HOST (Atlas development cluster). Never prod or legacy.
+ * Approved hosts for chickenloop_dev: localhost / 127.0.0.1, plus the exact
+ * hostname in MONGODB_DEV_ALLOWED_HOST when set.
+ *
+ * The shared Atlas production cluster hostname may be listed in
+ * MONGODB_DEV_ALLOWED_HOST when chickenloop_dev lives on that cluster.
+ * The legacy cluster hostname is never allowed.
  */
 export function getApprovedDevMongoHosts(
   env: NodeJS.ProcessEnv = process.env,
@@ -118,9 +122,9 @@ export function getApprovedDevMongoHosts(
   const hosts: string[] = [...LOCAL_DEV_MONGO_HOSTS];
   const configured = env[DEV_ALLOWED_HOST_ENV]?.trim().toLowerCase();
   if (configured) {
-    if (configured === PROD_MONGO_HOST || configured === LEGACY_MONGO_HOST) {
+    if (configured === LEGACY_MONGO_HOST) {
       fail(
-        `${DEV_ALLOWED_HOST_ENV} must not be the production or legacy MongoDB hostname.`,
+        `${DEV_ALLOWED_HOST_ENV} must not be the legacy MongoDB hostname.`,
       );
     }
     hosts.push(configured);
@@ -139,25 +143,23 @@ export function isApprovedDevMongoHost(
 /**
  * Local development / ordinary write scripts.
  * Uses MONGODB_URI only. Requires database chickenloop_dev.
- * Host must be localhost/127.0.0.1 or MONGODB_DEV_ALLOWED_HOST.
- * Rejects production and legacy cluster hostnames.
+ * Host must be localhost/127.0.0.1 or the exact MONGODB_DEV_ALLOWED_HOST.
+ * Legacy hostname is always rejected. Production database name is always rejected.
+ * The shared Atlas hostname is accepted only when explicitly allowlisted and
+ * the database remains chickenloop_dev — never as a silent default.
  */
 export function requireDevMongoUri(): string {
   const uri = readRequiredEnv('MONGODB_URI');
   const { host, dbName } = parseMongoUri(uri);
 
-  if (host === PROD_MONGO_HOST) {
-    fail(
-      `MONGODB_URI must not use the production hostname (${PROD_MONGO_HOST}). Use localhost or an approved development host (${DEV_ALLOWED_HOST_ENV}) with database ${DEV_DB_NAME}.`,
-    );
-  }
-
   if (host === LEGACY_MONGO_HOST) {
     fail(
-      `MONGODB_URI must not use the legacy cluster hostname. Use localhost or set ${DEV_ALLOWED_HOST_ENV} to the provisioned development Atlas host.`,
+      `MONGODB_URI must not use the legacy cluster hostname. Use localhost or set ${DEV_ALLOWED_HOST_ENV} to the approved Atlas host for ${DEV_DB_NAME}.`,
     );
   }
 
+  // Always refuse the production database name for development writes,
+  // even when the shared Atlas hostname is explicitly allowlisted.
   if (dbName === PROD_DB_NAME) {
     fail(
       `MONGODB_URI database must be "${DEV_DB_NAME}", not "${PROD_DB_NAME}". Development write scripts refuse the production database name.`,
@@ -171,8 +173,13 @@ export function requireDevMongoUri(): string {
   }
 
   if (!isApprovedDevMongoHost(host)) {
+    if (host === PROD_MONGO_HOST) {
+      fail(
+        `MONGODB_URI uses the shared Atlas hostname (${PROD_MONGO_HOST}) but ${DEV_ALLOWED_HOST_ENV} is not set to that exact hostname. Set ${DEV_ALLOWED_HOST_ENV}=${PROD_MONGO_HOST} only when targeting database ${DEV_DB_NAME}.`,
+      );
+    }
     fail(
-      `MONGODB_URI hostname is not an approved development host. Allowed: localhost, 127.0.0.1, or ${DEV_ALLOWED_HOST_ENV} (Atlas development cluster).`,
+      `MONGODB_URI hostname is not an approved development host. Allowed: localhost, 127.0.0.1, or the exact host in ${DEV_ALLOWED_HOST_ENV}.`,
     );
   }
 

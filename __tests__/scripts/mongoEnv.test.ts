@@ -30,10 +30,12 @@ import {
 const APPROVED_DEV_HOST = 'chickenloop-dev.example.test';
 const DEV_URI = `mongodb+srv://devuser:devpass@${APPROVED_DEV_HOST}/${DEV_DB_NAME}`;
 const LOCAL_DEV_URI = `mongodb://localhost:27017/${DEV_DB_NAME}`;
+const LOCAL_127_DEV_URI = `mongodb://127.0.0.1:27017/${DEV_DB_NAME}`;
+const SHARED_CLUSTER_DEV_URI = `mongodb+srv://devuser:devpass@${PROD_MONGO_HOST}/${DEV_DB_NAME}`;
 const AUDIT_URI = `mongodb+srv://audituser:auditpass@${PROD_MONGO_HOST}/${PROD_DB_NAME}`;
 const PROD_WRITE_URI = `mongodb+srv://produser:prodpass@${PROD_MONGO_HOST}/${PROD_DB_NAME}`;
 const PROD_DB_ON_DEV_HOST = `mongodb+srv://u:p@${APPROVED_DEV_HOST}/${PROD_DB_NAME}`;
-const DEV_DB_ON_PROD_HOST = `mongodb+srv://u:p@${PROD_MONGO_HOST}/${DEV_DB_NAME}`;
+const PROD_DB_ON_SHARED_HOST = `mongodb+srv://u:p@${PROD_MONGO_HOST}/${PROD_DB_NAME}`;
 const DEV_DB_ON_LEGACY_HOST = `mongodb+srv://u:p@${LEGACY_MONGO_HOST}/${DEV_DB_NAME}`;
 const DEV_DB_ON_UNKNOWN_HOST = `mongodb+srv://u:p@unknown-cluster.example.net/${DEV_DB_NAME}`;
 
@@ -104,14 +106,55 @@ describe('mongoEnv helper', () => {
       expect(() => requireDevMongoUri()).toThrow(/MONGODB_URI is not set/);
     });
 
-    it('accepts chickenloop_dev on the approved development host', () => {
+    it('rejects a malformed URI without exposing credentials', () => {
+      process.env.MONGODB_URI = 'not-a-uri';
+      expect(() => requireDevMongoUri()).toThrow(/mongodb:\/\//);
+    });
+
+    it('accepts chickenloop_dev on localhost', () => {
+      delete process.env[DEV_ALLOWED_HOST_ENV];
+      process.env.MONGODB_URI = LOCAL_DEV_URI;
+      expect(requireDevMongoUri()).toBe(LOCAL_DEV_URI);
+    });
+
+    it('accepts chickenloop_dev on 127.0.0.1', () => {
+      delete process.env[DEV_ALLOWED_HOST_ENV];
+      process.env.MONGODB_URI = LOCAL_127_DEV_URI;
+      expect(requireDevMongoUri()).toBe(LOCAL_127_DEV_URI);
+    });
+
+    it('accepts chickenloop_dev on an explicitly allowed non-shared host', () => {
       process.env.MONGODB_URI = DEV_URI;
       expect(requireDevMongoUri()).toBe(DEV_URI);
     });
 
-    it('accepts chickenloop_dev on localhost', () => {
-      process.env.MONGODB_URI = LOCAL_DEV_URI;
-      expect(requireDevMongoUri()).toBe(LOCAL_DEV_URI);
+    it('accepts chickenloop_dev on the shared Atlas hostname when explicitly allowlisted', () => {
+      process.env[DEV_ALLOWED_HOST_ENV] = PROD_MONGO_HOST;
+      process.env.MONGODB_URI = SHARED_CLUSTER_DEV_URI;
+      expect(requireDevMongoUri()).toBe(SHARED_CLUSTER_DEV_URI);
+    });
+
+    it('rejects shared Atlas hostname + chickenloop_dev when allowlist is missing', () => {
+      delete process.env[DEV_ALLOWED_HOST_ENV];
+      process.env.MONGODB_URI = SHARED_CLUSTER_DEV_URI;
+      expect(() => requireDevMongoUri()).toThrow(new RegExp(DEV_ALLOWED_HOST_ENV));
+    });
+
+    it('rejects production hostname + database chickenloop even when allowlisted', () => {
+      process.env[DEV_ALLOWED_HOST_ENV] = PROD_MONGO_HOST;
+      process.env.MONGODB_URI = PROD_DB_ON_SHARED_HOST;
+      expect(() => requireDevMongoUri()).toThrow(/chickenloop_dev/);
+    });
+
+    it('rejects allowlisted non-shared host + database chickenloop', () => {
+      process.env.MONGODB_URI = PROD_DB_ON_DEV_HOST;
+      expect(() => requireDevMongoUri()).toThrow(/chickenloop_dev/);
+      try {
+        requireDevMongoUri();
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        expect(message).not.toContain('://u:p@');
+      }
     });
 
     it('rejects development URI on the old legacy cluster', () => {
@@ -119,19 +162,15 @@ describe('mongoEnv helper', () => {
       expect(() => requireDevMongoUri()).toThrow(/legacy/i);
     });
 
-    it('rejects development URI on an unknown hostname', () => {
+    it('rejects legacy hostname even if listed in MONGODB_DEV_ALLOWED_HOST', () => {
+      process.env[DEV_ALLOWED_HOST_ENV] = LEGACY_MONGO_HOST;
+      process.env.MONGODB_URI = DEV_DB_ON_LEGACY_HOST;
+      expect(() => requireDevMongoUri()).toThrow(/legacy/i);
+    });
+
+    it('rejects development URI on an unapproved hostname', () => {
       process.env.MONGODB_URI = DEV_DB_ON_UNKNOWN_HOST;
       expect(() => requireDevMongoUri()).toThrow(/approved development host/);
-    });
-
-    it('rejects database chickenloop', () => {
-      process.env.MONGODB_URI = PROD_DB_ON_DEV_HOST;
-      expect(() => requireDevMongoUri()).toThrow(/chickenloop_dev/);
-    });
-
-    it('rejects the production hostname', () => {
-      process.env.MONGODB_URI = DEV_DB_ON_PROD_HOST;
-      expect(() => requireDevMongoUri()).toThrow(new RegExp(PROD_MONGO_HOST));
     });
 
     it('does not fall back to MONGODB_AUDIT_URI', () => {

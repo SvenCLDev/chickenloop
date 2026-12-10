@@ -35,7 +35,11 @@ import {
   recordHardBounce,
   recordSoftBounce,
 } from '@/lib/email/recruiterEmailHealth';
-import { sanitizeLedgerError } from '@/lib/email/campaignEmailLedger';
+import {
+  markCampaignLedgerSettledFromWebhook,
+  sanitizeLedgerError,
+} from '@/lib/email/campaignEmailLedger';
+import { reconcileWebhookEmailSent } from '@/lib/email/resendAccountQuota';
 
 export const RESEND_CAMPAIGN_EVENT_TYPES = new Set([
   'email.sent',
@@ -43,6 +47,7 @@ export const RESEND_CAMPAIGN_EVENT_TYPES = new Set([
   'email.delivery_delayed',
   'email.bounced',
   'email.complained',
+  'email.suppressed',
   'email.failed',
 ]);
 
@@ -106,6 +111,7 @@ export type ResendWebhookPayload = {
   data?: {
     email_id?: string;
     to?: string[] | string;
+    tags?: unknown;
     bounce?: { type?: string; message?: string };
     [key: string]: unknown;
   };
@@ -165,6 +171,29 @@ function extractBounceType(
   return null;
 }
 
+/** Extract reserved `cl_rid` from Resend tags (object map or name/value array). */
+export function extractClRidFromWebhookData(
+  data: ResendWebhookPayload['data'],
+): string | null {
+  if (!data) return null;
+  const tags = data.tags;
+  if (tags && typeof tags === 'object' && !Array.isArray(tags)) {
+    const value = (tags as Record<string, unknown>).cl_rid;
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  if (Array.isArray(tags)) {
+    for (const entry of tags) {
+      if (!entry || typeof entry !== 'object') continue;
+      const name = (entry as { name?: unknown }).name;
+      const value = (entry as { value?: unknown }).value;
+      if (name === 'cl_rid' && typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+    }
+  }
+  return null;
+}
+
 function classifyBounceType(bounceType: string | null | undefined): 'hard' | 'soft' {
   const t = (bounceType ?? '').toLowerCase();
   if (t.includes('soft') || t === 'temporary') return 'soft';
@@ -179,7 +208,9 @@ export function buildResendWebhookPayloadFingerprint(
     typeof event.data?.email_id === 'string' ? event.data.email_id : '';
   const bounceType = extractBounceType(event.data) ?? '';
   const recipient = extractRecipientEmail(event.data) ?? '';
-  return `${type}|${emailId}|${bounceType}|${recipient}`;
+  const clRid = extractClRidFromWebhookData(event.data) ?? '';
+  const base = `${type}|${emailId}|${bounceType}|${recipient}`;
+  return clRid ? `${base}|${clRid}` : base;
 }
 
 function claimAvailableFilter(now: Date): Record<string, unknown> {
@@ -348,14 +379,23 @@ async function applyCampaignLedgerEvent(params: {
     return 'updated';
   }
 
-  if (params.eventType === 'email.complained') {
+  if (
+    params.eventType === 'email.complained' ||
+    params.eventType === 'email.suppressed'
+  ) {
     await CampaignEmailLedger.updateOne(
       { _id: ledger._id, status: { $nin: ['delivered'] } },
       {
         $set: {
           status: 'suppressed',
-          lastErrorCode: 'COMPLAINT',
-          lastErrorMessage: 'provider complaint',
+          lastErrorCode:
+            params.eventType === 'email.suppressed'
+              ? 'PROVIDER_SUPPRESSED'
+              : 'COMPLAINT',
+          lastErrorMessage:
+            params.eventType === 'email.suppressed'
+              ? 'provider suppression'
+              : 'provider complaint',
         },
       },
     );
@@ -363,13 +403,24 @@ async function applyCampaignLedgerEvent(params: {
   }
 
   if (params.eventType === 'email.sent') {
-    if (ledger.status === 'claimed') {
+    // Primary settlement path is account-quota reconcile + markCampaignLedgerSettledFromWebhook.
+    // Keep a messageId-only fallback for rows that already have providerMessageId.
+    if (
+      ledger.status === 'claimed' ||
+      ledger.status === 'uncertain' ||
+      ledger.status === 'failed'
+    ) {
       await CampaignEmailLedger.updateOne(
-        { _id: ledger._id, status: 'claimed' },
+        {
+          _id: ledger._id,
+          status: { $in: ['claimed', 'uncertain', 'failed'] },
+        },
         {
           $set: {
             status: 'submitted',
             providerSubmittedAt: ledger.providerSubmittedAt ?? params.now,
+            lastErrorCode: null,
+            lastErrorMessage: null,
           },
         },
       );
@@ -396,6 +447,7 @@ async function ensureWebhookEventRecord(params: {
   svixId: string;
   eventType: string;
   providerMessageId: string | null;
+  clRid: string | null;
   recipientEmail: string | null;
   bounceType: string | null;
   payloadFingerprint: string;
@@ -406,6 +458,7 @@ async function ensureWebhookEventRecord(params: {
       eventType: params.eventType || 'unknown',
       payloadFingerprint: params.payloadFingerprint,
       providerMessageId: params.providerMessageId,
+      clRid: params.clRid,
       recipientEmail: params.recipientEmail,
       bounceType: params.bounceType,
       status: 'pending',
@@ -593,15 +646,19 @@ async function applyWebhookSideEffects(params: {
   clock: WebhookClock;
   /** Authoritative persisted metadata only */
   eventType: string;
-  providerMessageId: string;
+  providerMessageId: string | null;
+  clRid: string | null;
   recipientEmail: string | null;
   bounceType: string | null;
   hooks?: ProcessResendWebhookHooks;
-}): Promise<{ scope: ResendWebhookEventScope; outcome: string }> {
+}): Promise<{ scope: ResendWebhookEventScope; outcome: string; detail?: string }> {
   await params.hooks?.beforeSideEffects?.();
 
   let referenceOutcome: string | null = null;
-  if (RESEND_REFERENCE_EVENT_TYPES.has(params.eventType)) {
+  if (
+    params.providerMessageId &&
+    RESEND_REFERENCE_EVENT_TYPES.has(params.eventType)
+  ) {
     const bounceType =
       params.eventType === 'email.failed'
         ? 'failed'
@@ -645,12 +702,64 @@ async function applyWebhookSideEffects(params: {
     renew: false,
   });
 
-  const campaignResult = await applyCampaignLedgerEvent({
-    eventType: params.eventType,
-    providerMessageId: params.providerMessageId,
-    bounceType: params.bounceType,
-    now: params.clock.now(),
-  });
+  let campaignResult: 'updated' | 'noop' | 'unmatched' = 'unmatched';
+  let quotaOutcome: string | null = null;
+  let detail: string | undefined;
+
+  if (params.eventType === 'email.sent') {
+    const reconcile = await reconcileWebhookEmailSent({
+      emailId: params.providerMessageId,
+      clRid: params.clRid,
+      now: params.clock.now(),
+    });
+    quotaOutcome = reconcile.outcome;
+
+    if (
+      reconcile.outcome === 'quarantined_conflict' ||
+      reconcile.outcome === 'quarantined_missing_boundary_proof'
+    ) {
+      console.warn(
+        `[webhooks/resend] email.sent quota quarantine outcome=${reconcile.outcome} email_id=${params.providerMessageId ?? ''} cl_rid=${params.clRid ?? ''}`,
+      );
+      detail = sanitizeLedgerError(
+        `quota_${reconcile.outcome}: reservation ${reconcile.reservation?.reservationId ?? 'unknown'}`,
+      );
+      // Fail closed: do not settle account quota further, do not infer provider
+      // acceptance, and do not update campaign ledger from a contradictory or
+      // unproven correlation. Evidence remains on the reservation / webhook event.
+    } else if (
+      reconcile.outcome === 'settled' ||
+      reconcile.outcome === 'already_committed'
+    ) {
+      const settledMessageId =
+        reconcile.reservation?.providerMessageId ?? params.providerMessageId;
+      const settledDedupeKey = reconcile.reservation?.dedupeKey ?? null;
+      campaignResult = await markCampaignLedgerSettledFromWebhook({
+        dedupeKey: settledDedupeKey,
+        providerMessageId: settledMessageId,
+        now: params.clock.now(),
+      });
+    } else if (
+      reconcile.outcome === 'uncorrelated' &&
+      params.providerMessageId
+    ) {
+      // Uncorrelated email.sent may still update ledger by provider id only when
+      // there is no conflicting reservation correlation to contradict.
+      campaignResult = await applyCampaignLedgerEvent({
+        eventType: params.eventType,
+        providerMessageId: params.providerMessageId,
+        bounceType: params.bounceType,
+        now: params.clock.now(),
+      });
+    }
+  } else if (params.providerMessageId) {
+    campaignResult = await applyCampaignLedgerEvent({
+      eventType: params.eventType,
+      providerMessageId: params.providerMessageId,
+      bounceType: params.bounceType,
+      now: params.clock.now(),
+    });
+  }
   await params.hooks?.afterSideEffect?.('campaign_ledger');
 
   await requireWebhookClaim({
@@ -677,6 +786,14 @@ async function applyWebhookSideEffects(params: {
         email: params.recipientEmail,
         providerMessageId: params.providerMessageId,
         providerEventId: params.svixId,
+        now: healthNow,
+      });
+    } else if (params.eventType === 'email.suppressed') {
+      await recordHardBounce({
+        email: params.recipientEmail,
+        providerMessageId: params.providerMessageId,
+        providerEventId: params.svixId,
+        reason: 'suppressed',
         now: healthNow,
       });
     } else if (params.eventType === 'email.bounced') {
@@ -712,7 +829,13 @@ async function applyWebhookSideEffects(params: {
   let scope: ResendWebhookEventScope = 'unmatched';
   let outcome = 'unmatched';
 
-  if (campaignResult === 'updated' || campaignResult === 'noop') {
+  if (quotaOutcome) {
+    scope = 'campaign';
+    outcome = `quota_${quotaOutcome}`;
+    if (campaignResult === 'updated' || campaignResult === 'noop') {
+      outcome = `${outcome}+campaign_${campaignResult}`;
+    }
+  } else if (campaignResult === 'updated' || campaignResult === 'noop') {
     scope = 'campaign';
     outcome = `campaign_${campaignResult}`;
   }
@@ -725,6 +848,7 @@ async function applyWebhookSideEffects(params: {
   }
   if (
     campaignResult === 'unmatched' &&
+    !quotaOutcome &&
     (!referenceOutcome || referenceOutcome === 'unknown_message') &&
     !params.recipientEmail
   ) {
@@ -732,6 +856,7 @@ async function applyWebhookSideEffects(params: {
     outcome = 'unmatched';
   } else if (
     campaignResult === 'unmatched' &&
+    !quotaOutcome &&
     (!referenceOutcome || referenceOutcome === 'unknown_message') &&
     params.recipientEmail
   ) {
@@ -739,7 +864,7 @@ async function applyWebhookSideEffects(params: {
     outcome = 'health_only';
   }
 
-  return { scope, outcome };
+  return { scope, outcome, detail };
 }
 
 export async function processResendWebhookEvent(params: {
@@ -762,6 +887,7 @@ export async function processResendWebhookEvent(params: {
     typeof params.event.data?.email_id === 'string'
       ? params.event.data.email_id
       : null;
+  const incomingClRid = extractClRidFromWebhookData(params.event.data);
   const incomingRecipient = extractRecipientEmail(params.event.data);
   const incomingBounceType = extractBounceType(params.event.data);
   const payloadFingerprint = buildResendWebhookPayloadFingerprint(params.event);
@@ -773,6 +899,7 @@ export async function processResendWebhookEvent(params: {
     svixId: params.svixId,
     eventType: incomingEventType,
     providerMessageId: incomingProviderMessageId,
+    clRid: incomingClRid,
     recipientEmail: incomingRecipient,
     bounceType: incomingBounceType,
     payloadFingerprint,
@@ -858,6 +985,7 @@ export async function processResendWebhookEvent(params: {
   const auth = claim.entry;
   const eventType = auth.eventType || '';
   const providerMessageId = auth.providerMessageId ?? null;
+  const clRid = auth.clRid ?? null;
   const recipientEmail = auth.recipientEmail ?? null;
   const bounceType = auth.bounceType ?? null;
 
@@ -901,7 +1029,10 @@ export async function processResendWebhookEvent(params: {
       };
     }
 
-    if (!providerMessageId) {
+    // email.sent may correlate via cl_rid alone when local providerMessageId was never saved.
+    const canProcessWithoutMessageId =
+      eventType === 'email.sent' && Boolean(clRid);
+    if (!providerMessageId && !canProcessWithoutMessageId) {
       await requireWebhookClaim({
         svixId: params.svixId,
         claimId: claim.claimId,
@@ -940,13 +1071,14 @@ export async function processResendWebhookEvent(params: {
       };
     }
 
-    const { scope, outcome } = await applyWebhookSideEffects({
+    const { scope, outcome, detail } = await applyWebhookSideEffects({
       svixId: params.svixId,
       claimId: claim.claimId,
       leaseMs,
       clock,
       eventType,
       providerMessageId,
+      clRid,
       recipientEmail,
       bounceType,
       hooks: params.hooks,
@@ -969,6 +1101,7 @@ export async function processResendWebhookEvent(params: {
       scope,
       outcome,
       now: clock.now(),
+      detail: detail ?? null,
     });
 
     if (!marked) {

@@ -31,6 +31,8 @@ Quick reference to all project documentation.
 
 - **[CHAT_SUMMARY.md](./CHAT_SUMMARY.md)** - Summary of development conversation
 - **[CONVERSATION_EXPORT.md](./CONVERSATION_EXPORT.md)** - Full conversation export for AI assistants
+- **[LEGACY_VALIDITY_CAMPAIGN_ARCHITECTURE_PLAN.md](./LEGACY_VALIDITY_CAMPAIGN_ARCHITECTURE_PLAN.md)** - Campaign 75/day budget, account-wide Resend quota, and DB-refreshed reminders (planning only; live send refused)
+- **[RESEND_ACCOUNT_QUOTA_IMPLEMENTATION_PLAN.md](./RESEND_ACCOUNT_QUOTA_IMPLEMENTATION_PLAN.md)** - Q1-A Resend account quota design (cl_rid validated before provider_inflight; providerCallStartedAt-only webhook proof; design only)
 
 ## 🔐 Credentials & Secrets
 

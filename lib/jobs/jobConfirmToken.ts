@@ -104,18 +104,40 @@ export async function createJobConfirmToken(params: {
   jobId: string;
   recruiterId: string;
   now?: Date;
+  /**
+   * Relative TTL from `now`. Used only when `expiresAt` is omitted.
+   * Defaults to JOB_CONFIRM_TOKEN_TTL_DAYS.
+   */
   ttlDays?: number;
+  /**
+   * Absolute expiry instant. When provided, stored exactly (no ttlDays math).
+   * Invalid / non-Date values throw — never silently fall back to ttlDays.
+   * Peek/consume treat tokens as invalid when `now >= expiresAt` (exclusive end).
+   */
+  expiresAt?: Date;
   session?: ClientSession;
 }): Promise<{ rawToken: string; expiresAt: Date; tokenId: string }> {
   const now = params.now ?? new Date();
-  const ttlDays = params.ttlDays ?? JOB_CONFIRM_TOKEN_TTL_DAYS;
-  const expiresAt = new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000);
 
   if (!mongoose.Types.ObjectId.isValid(params.jobId)) {
     throw new Error('Invalid job id');
   }
   if (!mongoose.Types.ObjectId.isValid(params.recruiterId)) {
     throw new Error('Invalid recruiter id');
+  }
+
+  let expiresAt: Date;
+  if (params.expiresAt !== undefined) {
+    if (!(params.expiresAt instanceof Date) || Number.isNaN(params.expiresAt.getTime())) {
+      throw new Error('Invalid expiresAt: must be a valid Date');
+    }
+    expiresAt = params.expiresAt;
+  } else {
+    const ttlDays = params.ttlDays ?? JOB_CONFIRM_TOKEN_TTL_DAYS;
+    if (!Number.isFinite(ttlDays) || ttlDays <= 0) {
+      throw new Error('Invalid ttlDays');
+    }
+    expiresAt = new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000);
   }
 
   const rawToken = generateJobConfirmRawToken();

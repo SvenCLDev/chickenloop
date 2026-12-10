@@ -8,15 +8,25 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
  * Status meanings:
  * - pending: not yet claimed
  * - claimed: worker holds lease; may or may not have budgetHeld
+ * - submit_fenced: durable exclusive right to call the provider with the currently
+ *   linked digestTokenId. Lease expiry alone must NOT allow reclaim or token
+ *   supersession (provider may still be in flight). Recovery is reconciliation
+ *   or an explicit safe operation — never automatic lease-based retry/retoken.
  * - submitted: provider accepted (messageId set); not proof of delivery
  * - delivered: provider delivered event received
  * - failed: definite pre-submit failure or permanent provider failure
  * - suppressed: address suppressed / hard bounce / complaint
- * - budget_deferred: daily operational budget exhausted
+ * - budget_deferred: daily operational / account-quota capacity exhausted — retry next UTC day
+ * - uncertain: provider call may have started; await webhook reconciliation (no blind resend)
  *
  * Budget: a logical message consumes at most one daily slot (budgetHeld).
  * A slot is an attempted-send reservation, not confirmed delivery.
  * Hard bounce does not free the slot for another recruiter.
+ *
+ * Submission fence transitions:
+ *   claimed → submit_fenced (atomic; requires unexpired claimId + digestTokenId)
+ *   submit_fenced → submitted | uncertain | failed (owning claim only)
+ *   submit_fenced is NOT reclaimable via ordinary claim/lease expiry.
  */
 
 export type CampaignEmailLedgerWave =
@@ -27,11 +37,13 @@ export type CampaignEmailLedgerWave =
 export type CampaignEmailLedgerStatus =
   | 'pending'
   | 'claimed'
+  | 'submit_fenced'
   | 'submitted'
   | 'delivered'
   | 'failed'
   | 'suppressed'
   | 'budget_deferred'
+  | 'uncertain'
   /** @deprecated prefer `submitted` — retained for older rows */
   | 'sent';
 
@@ -48,10 +60,22 @@ export interface ICampaignEmailLedger extends Document {
   status: CampaignEmailLedgerStatus;
   attemptCount: number;
   jobIds: string[];
+  /** When eligibility was last snapshotted under claim (Cat3 prepare). */
+  eligibilitySnapshotAt?: Date | null;
+  /** JobConfirmToken _id for the digest token bound to jobIds (never raw token). */
+  digestTokenId?: mongoose.Types.ObjectId | null;
   claimId?: string | null;
   claimExpiresAt?: Date | null;
+  /** When the submission fence was acquired (exclusive provider submit right). */
+  submissionFenceAt?: Date | null;
   /** True once this logical message has consumed a daily budget slot. */
   budgetHeld?: boolean;
+  /**
+   * True once this logical message has consumed a lifetime pilot recipient slot
+   * (`CampaignEmailBudgetDay` utcDay=__pilot_total__). Retained across resume
+   * so retries cannot exceed the authorized recipient cap.
+   */
+  pilotHeld?: boolean;
   /** Claim that first established budgetHeld (stale workers must not release). */
   budgetReservedByClaimId?: string | null;
   utcBudgetDay?: string | null;
@@ -97,11 +121,13 @@ const CampaignEmailLedgerSchema = new Schema(
       enum: [
         'pending',
         'claimed',
+        'submit_fenced',
         'submitted',
         'delivered',
         'failed',
         'suppressed',
         'budget_deferred',
+        'uncertain',
         'sent',
       ],
       default: 'pending',
@@ -109,9 +135,17 @@ const CampaignEmailLedgerSchema = new Schema(
     },
     attemptCount: { type: Number, required: true, default: 0, min: 0 },
     jobIds: { type: [String], default: [] },
+    eligibilitySnapshotAt: { type: Date, default: null },
+    digestTokenId: {
+      type: Schema.Types.ObjectId,
+      ref: 'JobConfirmToken',
+      default: null,
+    },
     claimId: { type: String, default: null },
     claimExpiresAt: { type: Date, default: null },
+    submissionFenceAt: { type: Date, default: null },
     budgetHeld: { type: Boolean, default: false },
+    pilotHeld: { type: Boolean, default: false },
     budgetReservedByClaimId: { type: String, default: null },
     utcBudgetDay: { type: String, default: null },
     providerMessageId: { type: String, default: null, index: true, sparse: true },

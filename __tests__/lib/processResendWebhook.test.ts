@@ -27,6 +27,7 @@ type StoreDoc = {
   eventType: string;
   payloadFingerprint: string | null;
   providerMessageId: string | null;
+  clRid: string | null;
   recipientEmail: string | null;
   bounceType: string | null;
   status: 'pending' | 'processing' | 'processed' | 'failed';
@@ -126,6 +127,7 @@ jest.mock('@/models/ResendWebhookEvent', () => ({
         eventType: doc.eventType ?? 'unknown',
         payloadFingerprint: doc.payloadFingerprint ?? null,
         providerMessageId: doc.providerMessageId ?? null,
+        clRid: doc.clRid ?? null,
         recipientEmail: doc.recipientEmail ?? null,
         bounceType: doc.bounceType ?? null,
         status: (doc.status as StoreDoc['status']) ?? 'pending',
@@ -212,6 +214,13 @@ jest.mock('@/lib/email/recruiterEmailHealth', () => ({
   recordComplaint: jest.fn(),
 }));
 
+jest.mock('@/lib/email/resendAccountQuota', () => ({
+  reconcileWebhookEmailSent: jest.fn().mockResolvedValue({
+    outcome: 'uncorrelated',
+    reservation: null,
+  }),
+}));
+
 import CampaignEmailLedger from '@/models/CampaignEmailLedger';
 import ResendWebhookEvent from '@/models/ResendWebhookEvent';
 import { handleReferenceEmailBounce } from '@/lib/talentNetwork/handleReferenceEmailBounce';
@@ -221,7 +230,10 @@ import {
   recordHardBounce,
   recordSoftBounce,
 } from '@/lib/email/recruiterEmailHealth';
+import { reconcileWebhookEmailSent } from '@/lib/email/resendAccountQuota';
 import { isRecruiterEmailSuppressedForCampaign } from '@/models/RecruiterEmailHealth';
+
+const mockedReconcile = reconcileWebhookEmailSent as jest.Mock;
 
 const mockedConnectDB = connectDB as jest.Mock;
 const mockedLedger = CampaignEmailLedger as unknown as {
@@ -239,12 +251,15 @@ const fingerprintDelivered = 'email.delivered|re_1||r@example.com';
 describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
   beforeEach(() => {
     store.clear();
+    mockedReconcile.mockReset();
+    mockedReconcile.mockResolvedValue({ outcome: 'uncorrelated', reservation: null });
     jest.clearAllMocks();
     mockedConnectDB.mockResolvedValue(undefined);
     mockedLedger.findOne.mockResolvedValue({
       _id: 'led1',
       status: 'submitted',
       providerMessageId: 're_1',
+      clRid: null,
     });
     mockedLedger.updateOne.mockResolvedValue({ modifiedCount: 1 });
   });
@@ -308,6 +323,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'pending',
@@ -351,6 +367,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'failed',
@@ -383,6 +400,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'pending',
@@ -419,6 +437,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'failed',
@@ -448,6 +467,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: null,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'pending',
@@ -495,6 +515,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: null,
         bounceType: null,
         status: 'processing',
@@ -535,6 +556,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: null,
         bounceType: null,
         status: 'processing',
@@ -571,6 +593,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: null,
         bounceType: null,
         status: 'processing',
@@ -643,6 +666,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: null,
         bounceType: null,
         status: 'processing',
@@ -821,6 +845,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         eventType: 'email.delivered',
         payloadFingerprint: fingerprintDelivered,
         providerMessageId: 're_1',
+        clRid: null,
         recipientEmail: 'r@example.com',
         bounceType: null,
         status: 'processing',
@@ -849,6 +874,7 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
         _id: 'led1',
         status: 'delivered',
         providerMessageId: 're_5',
+        clRid: null,
       });
       await processResendWebhookEvent({
         svixId: 'svix_ooo',
@@ -863,6 +889,106 @@ describe('processResendWebhookEvent Phase 3C.4.6.2', () => {
       });
       expect(mockedLedger.updateOne).not.toHaveBeenCalled();
       expect(recordHardBounce).toHaveBeenCalled();
+    });
+
+    it('email.sent calls reconcileWebhookEmailSent with email_id and cl_rid', async () => {
+      mockedReconcile.mockResolvedValue({
+        outcome: 'settled',
+        reservation: {
+          reservationId: '11111111-1111-4111-8111-111111111111',
+          dedupeKey: 'legacy-validity-2026-12:cat3_confirm:r1',
+          providerMessageId: 're_sent_1',
+        },
+      });
+      mockedLedger.findOne.mockResolvedValue({
+        _id: 'led_sent',
+        status: 'uncertain',
+        dedupeKey: 'legacy-validity-2026-12:cat3_confirm:r1',
+        providerMessageId: null,
+      });
+      mockedLedger.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      const result = await processResendWebhookEvent({
+        svixId: 'svix_sent_quota',
+        event: {
+          type: 'email.sent',
+          data: {
+            email_id: 're_sent_1',
+            to: ['r@example.com'],
+            tags: { cl_rid: '11111111-1111-4111-8111-111111111111' },
+          },
+        },
+      });
+
+      expect(mockedReconcile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          emailId: 're_sent_1',
+          clRid: '11111111-1111-4111-8111-111111111111',
+        }),
+      );
+      expect(result.status).toBe('processed');
+      expect(result.outcome).toContain('quota_settled');
+      expect(store.get('svix_sent_quota')?.clRid).toBe(
+        '11111111-1111-4111-8111-111111111111',
+      );
+    });
+
+    it('email.sent quarantine does not update campaign ledger via fallback id', async () => {
+      mockedReconcile.mockResolvedValue({
+        outcome: 'quarantined_conflict',
+        reservation: {
+          reservationId: 'rid-a',
+          dedupeKey: 'tx:conflict',
+          providerMessageId: 're_conflict',
+        },
+      });
+      mockedLedger.findOne.mockClear();
+      mockedLedger.updateOne.mockClear();
+
+      const result = await processResendWebhookEvent({
+        svixId: 'svix_sent_quarantine',
+        event: {
+          type: 'email.sent',
+          data: {
+            email_id: 're_conflict',
+            to: ['r@example.com'],
+            tags: { cl_rid: 'rid-b' },
+          },
+        },
+      });
+
+      expect(result.status).toBe('processed');
+      expect(result.outcome).toContain('quarantined_conflict');
+      expect(mockedLedger.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('email.suppressed marks campaign ledger suppressed and records health', async () => {
+      mockedLedger.findOne.mockResolvedValue({
+        _id: 'led_sup',
+        status: 'submitted',
+        providerMessageId: 're_sup_1',
+      });
+      mockedLedger.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      const result = await processResendWebhookEvent({
+        svixId: 'svix_suppressed',
+        event: {
+          type: 'email.suppressed',
+          data: {
+            email_id: 're_sup_1',
+            to: ['r@example.com'],
+          },
+        },
+      });
+
+      expect(result.status).toBe('processed');
+      expect(mockedLedger.updateOne).toHaveBeenCalled();
+      expect(recordHardBounce).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'r@example.com',
+          reason: 'suppressed',
+        }),
+      );
     });
   });
 });

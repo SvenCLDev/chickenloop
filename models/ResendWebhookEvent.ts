@@ -27,6 +27,11 @@ export interface IResendWebhookEvent extends Document {
   /** Safe fingerprint of type/message/recipient/bounce — not a full payload */
   payloadFingerprint?: string | null;
   providerMessageId?: string | null;
+  /**
+   * Authoritative `cl_rid` tag from first delivery (quota reservationId), if present.
+   * Used for email.sent correlation when local providerMessageId was never persisted.
+   */
+  clRid?: string | null;
   /** Authoritative recipient from first delivery (normalized), if present */
   recipientEmail?: string | null;
   /** Authoritative bounce.type from first delivery, if present */
@@ -53,6 +58,7 @@ const ResendWebhookEventSchema = new Schema(
     eventType: { type: String, required: true, index: true },
     payloadFingerprint: { type: String, default: null },
     providerMessageId: { type: String, default: null, index: true, sparse: true },
+    clRid: { type: String, default: null, index: true, sparse: true },
     recipientEmail: { type: String, default: null },
     bounceType: { type: String, default: null },
     status: {

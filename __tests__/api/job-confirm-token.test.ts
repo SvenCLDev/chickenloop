@@ -14,10 +14,32 @@ jest.mock('@/lib/db', () => ({
 jest.mock('@/lib/jobs/jobConfirmToken', () => ({
   peekJobConfirmToken: jest.fn(),
   consumeJobConfirmToken: jest.fn(),
+  hashJobConfirmToken: jest.fn(() => 'hash'),
+}));
+
+jest.mock('@/lib/jobs/campaignDigestConfirmToken', () => ({
+  peekCampaignDigestConfirmToken: jest.fn(async () => ({
+    status: 'not_found',
+    error: 'Invalid confirmation link',
+    code: 'NOT_FOUND',
+  })),
+  consumeCampaignDigestConfirmToken: jest.fn(),
 }));
 
 jest.mock('@/lib/revalidateJobs', () => ({
   revalidateJobPages: jest.fn(),
+}));
+
+jest.mock('@/models/JobConfirmToken', () => ({
+  __esModule: true,
+  JOB_CONFIRM_DIGEST_PURPOSE: 'job_validity_campaign_digest',
+  default: {
+    findOne: jest.fn(() => ({
+      select: () => ({
+        lean: async () => ({ purpose: 'job_validity_confirm' }),
+      }),
+    })),
+  },
 }));
 
 jest.mock('@/models/Job', () => ({

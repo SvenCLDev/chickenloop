@@ -24,12 +24,22 @@ import CampaignEmailLedger, {
   type ICampaignEmailLedger,
 } from '@/models/CampaignEmailLedger';
 import {
-  LEGACY_VALIDITY_CAMPAIGN_DAILY_EMAIL_BUDGET,
   LEGACY_VALIDITY_CAMPAIGN_ID,
   assertCampaignSendAllowed,
   buildCampaignDedupeKey,
   type CampaignWave,
 } from '@/lib/jobs/legacyValidityCampaign';
+import {
+  isCampaignGloballyStopped,
+  releasePilotRecipientSlot,
+  reservePilotRecipientSlot,
+  resolveAuthorizedCampaignRecipientCap,
+  resolveEffectiveCampaignDailyLimit,
+} from '@/lib/email/campaignSendControls';
+import { queryCat3EligibleJobIdsForRecruiter } from '@/lib/jobs/cat3EligibleJobs';
+import JobConfirmToken, {
+  JOB_CONFIRM_DIGEST_PURPOSE,
+} from '@/models/JobConfirmToken';
 
 export const CAMPAIGN_EMAIL_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
@@ -161,12 +171,25 @@ export async function reserveBudgetForLedgerMessage(params: {
   dailyLimit?: number;
 }): Promise<
   | { ok: true; utcDay: string; reused: boolean; reservedCount?: number }
-  | { ok: false; reason: 'not_found' | 'claim_mismatch' | 'budget_exhausted' | 'already_terminal' }
+  | {
+      ok: false;
+      reason:
+        | 'not_found'
+        | 'claim_mismatch'
+        | 'budget_exhausted'
+        | 'already_terminal'
+        | 'pilot_cap_exceeded'
+        | 'daily_limit_above_authorized_cap';
+    }
 > {
   const campaignId = params.campaignId ?? LEGACY_VALIDITY_CAMPAIGN_ID;
   const now = params.now ?? new Date();
-  const dailyLimit =
-    params.dailyLimit ?? LEGACY_VALIDITY_CAMPAIGN_DAILY_EMAIL_BUDGET;
+  const limitResolved = resolveEffectiveCampaignDailyLimit(params.dailyLimit);
+  if (!limitResolved.ok) {
+    return { ok: false, reason: 'daily_limit_above_authorized_cap' };
+  }
+  const dailyLimit = limitResolved.dailyLimit;
+  const pilotCap = resolveAuthorizedCampaignRecipientCap();
   const utcDay = utcDayKey(now);
 
   const entry = await CampaignEmailLedger.findOne({ dedupeKey: params.dedupeKey });
@@ -176,7 +199,8 @@ export async function reserveBudgetForLedgerMessage(params: {
     entry.status === 'submitted' ||
     entry.status === 'delivered' ||
     entry.status === 'sent' ||
-    entry.status === 'suppressed'
+    entry.status === 'suppressed' ||
+    entry.status === 'uncertain'
   ) {
     return { ok: false, reason: 'already_terminal' };
   }
@@ -185,12 +209,28 @@ export async function reserveBudgetForLedgerMessage(params: {
     return { ok: true, utcDay: entry.utcBudgetDay, reused: true };
   }
 
+  // Lifetime pilot/authorized recipient cap (survives resume/retry via pilotHeld).
+  let reservedPilot = false;
+  if (entry.pilotHeld !== true) {
+    const pilot = await reservePilotRecipientSlot({
+      campaignId,
+      cap: pilotCap,
+    });
+    if (!pilot.ok) {
+      return { ok: false, reason: 'pilot_cap_exceeded' };
+    }
+    reservedPilot = true;
+  }
+
   const reservedCount = await incrementDailyBudgetCounter({
     campaignId,
     utcDay,
     dailyLimit,
   });
   if (reservedCount == null) {
+    if (reservedPilot) {
+      await releasePilotRecipientSlot({ campaignId });
+    }
     return { ok: false, reason: 'budget_exhausted' };
   }
 
@@ -203,6 +243,7 @@ export async function reserveBudgetForLedgerMessage(params: {
     {
       $set: {
         budgetHeld: true,
+        pilotHeld: true,
         budgetReservedByClaimId: params.claimId,
         utcBudgetDay: utcDay,
       },
@@ -219,12 +260,18 @@ export async function reserveBudgetForLedgerMessage(params: {
         { campaignId, utcDay, reservedCount: { $gt: 0 } },
         { $inc: { reservedCount: -1 } },
       );
+      if (reservedPilot) {
+        await releasePilotRecipientSlot({ campaignId });
+      }
       return { ok: true, utcDay: current.utcBudgetDay, reused: true };
     }
     await CampaignEmailBudgetDay.updateOne(
       { campaignId, utcDay, reservedCount: { $gt: 0 } },
       { $inc: { reservedCount: -1 } },
     );
+    if (reservedPilot) {
+      await releasePilotRecipientSlot({ campaignId });
+    }
     return { ok: false, reason: 'claim_mismatch' };
   }
 
@@ -255,12 +302,14 @@ export async function releaseBudgetPreSubmitSafe(params: {
     entry.status === 'submitted' ||
     entry.status === 'delivered' ||
     entry.status === 'sent' ||
-    entry.status === 'suppressed'
+    entry.status === 'suppressed' ||
+    entry.status === 'uncertain'
   ) {
     return false;
   }
 
   const day = entry.utcBudgetDay;
+  const hadPilot = entry.pilotHeld === true;
   const cleared = await CampaignEmailLedger.findOneAndUpdate(
     {
       dedupeKey: params.dedupeKey,
@@ -273,6 +322,7 @@ export async function releaseBudgetPreSubmitSafe(params: {
     {
       $set: {
         budgetHeld: false,
+        pilotHeld: false,
         budgetReservedByClaimId: null,
         utcBudgetDay: null,
       },
@@ -285,6 +335,9 @@ export async function releaseBudgetPreSubmitSafe(params: {
     { campaignId, utcDay: day, reservedCount: { $gt: 0 } },
     { $inc: { reservedCount: -1 } },
   );
+  if (hadPilot) {
+    await releasePilotRecipientSlot({ campaignId });
+  }
   return true;
 }
 
@@ -307,17 +360,31 @@ export async function claimCampaignLedgerEntry(params: {
     existing.status === 'submitted' ||
     existing.status === 'delivered' ||
     existing.status === 'sent' ||
-    existing.status === 'suppressed'
+    existing.status === 'suppressed' ||
+    existing.status === 'uncertain'
   ) {
     return { ok: false, reason: 'already_sent' };
   }
 
+  // Durable submission fence: never reclaim / supersede merely because a lease expired.
+  // Provider may still be in flight; recovery is reconciliation — not lease-based reclaim.
+  if (existing.status === 'submit_fenced') {
+    return { ok: false, reason: 'claimed_by_other' };
+  }
+
+  const priorDigestTokenId = existing.digestTokenId
+    ? String(existing.digestTokenId)
+    : null;
+
+  // Pre-fence only. Clearing digestTokenId forces the new owner to re-prepare;
+  // prior unused digest token is superseded.
   const claimed = await CampaignEmailLedger.findOneAndUpdate(
     {
       dedupeKey: params.dedupeKey,
       status: {
         $in: ['pending', 'failed', 'budget_deferred', 'claimed'],
       },
+      providerSubmittedAt: null,
       ...claimAvailableFilter(now),
     },
     {
@@ -325,6 +392,8 @@ export async function claimCampaignLedgerEntry(params: {
         status: 'claimed',
         claimId,
         claimExpiresAt,
+        submissionFenceAt: null,
+        digestTokenId: null,
       },
       $inc: { attemptCount: 1 },
     },
@@ -332,41 +401,233 @@ export async function claimCampaignLedgerEntry(params: {
   );
 
   if (!claimed) return { ok: false, reason: 'claimed_by_other' };
+
+  if (priorDigestTokenId && mongoose.Types.ObjectId.isValid(priorDigestTokenId)) {
+    await JobConfirmToken.updateOne(
+      {
+        _id: new mongoose.Types.ObjectId(priorDigestTokenId),
+        purpose: JOB_CONFIRM_DIGEST_PURPOSE,
+        usedAt: null,
+        confirmSucceeded: { $ne: true },
+      },
+      {
+        $set: {
+          usedAt: now,
+          confirmSucceeded: false,
+          lastErrorCode: 'SUPERSEDED_BY_RECLAIM',
+          lastErrorMessage: 'Superseded when another worker reclaimed the ledger',
+          claimId: null,
+          claimExpiresAt: null,
+        },
+      },
+    );
+  }
+
   return { ok: true, entry: claimed, claimId };
 }
 
 /**
- * Refresh reminder jobIds under the current claim. Empty set → cancel send.
+ * Extend an active ledger claim lease. Fails if claimId mismatch or lease expired.
  */
-export async function refreshReminderJobIds(params: {
+export async function renewCampaignLedgerClaim(params: {
   dedupeKey: string;
   claimId: string;
-  outstandingJobIds: string[];
+  now?: Date;
+  leaseMs?: number;
+}): Promise<{ ok: true; claimExpiresAt: Date } | { ok: false; reason: 'claim_mismatch' }> {
+  const now = params.now ?? new Date();
+  const leaseMs = params.leaseMs ?? CAMPAIGN_EMAIL_CLAIM_LEASE_MS;
+  const claimExpiresAt = new Date(now.getTime() + leaseMs);
+  const updated = await CampaignEmailLedger.findOneAndUpdate(
+    {
+      dedupeKey: params.dedupeKey,
+      claimId: params.claimId,
+      status: { $in: ['claimed', 'submit_fenced'] },
+      claimExpiresAt: { $gt: now },
+      providerSubmittedAt: null,
+    },
+    { $set: { claimExpiresAt } },
+    { new: true },
+  );
+  if (!updated?.claimExpiresAt) {
+    return { ok: false, reason: 'claim_mismatch' };
+  }
+  return { ok: true, claimExpiresAt: updated.claimExpiresAt };
+}
+
+/**
+ * Atomic durable submission fence: only the worker holding the current unexpired
+ * claim and owning the currently linked digestTokenId may cross into provider submit.
+ *
+ * Legal transitions:
+ * - claimed → submit_fenced (requires unexpired claim at acquisition instant)
+ * - submit_fenced → submit_fenced (same claimId + digestTokenId; durable re-entry —
+ *   lease expiry alone does not revoke the fence)
+ *
+ * After submit_fenced, ordinary reclaim and digest-token supersession are refused.
+ * Terminal exits: submit_fenced → submitted | uncertain | failed (owning claim only).
+ * There is no automatic lease-based recovery from submit_fenced — fail closed for
+ * crash/uncertain outcomes and use existing reconciliation (no blind resend/retoken).
+ */
+export async function acquireCampaignSubmissionFence(params: {
+  dedupeKey: string;
+  claimId: string;
+  digestTokenId: string;
+  now?: Date;
+  leaseMs?: number;
+}): Promise<
+  | { ok: true; claimExpiresAt: Date | null }
+  | { ok: false; reason: 'fence_denied' }
+> {
+  const now = params.now ?? new Date();
+  const leaseMs = params.leaseMs ?? CAMPAIGN_EMAIL_CLAIM_LEASE_MS;
+  const claimExpiresAt = new Date(now.getTime() + leaseMs);
+
+  if (!mongoose.Types.ObjectId.isValid(params.digestTokenId)) {
+    return { ok: false, reason: 'fence_denied' };
+  }
+  const digestTokenOid = new mongoose.Types.ObjectId(params.digestTokenId);
+
+  const fenced = await CampaignEmailLedger.findOneAndUpdate(
+    {
+      dedupeKey: params.dedupeKey,
+      claimId: params.claimId,
+      digestTokenId: digestTokenOid,
+      providerSubmittedAt: null,
+      $and: [
+        {
+          $or: [
+            { providerMessageId: null },
+            { providerMessageId: { $exists: false } },
+          ],
+        },
+        {
+          $or: [
+            // First crossing: must still hold an unexpired claim.
+            { status: 'claimed', claimExpiresAt: { $gt: now } },
+            // Already fenced by this claim+token: durable; lease may have expired.
+            { status: 'submit_fenced' },
+          ],
+        },
+      ],
+    },
+    {
+      $set: {
+        status: 'submit_fenced',
+        submissionFenceAt: now,
+        claimExpiresAt,
+      },
+    },
+    { new: true },
+  );
+
+  if (!fenced) {
+    return { ok: false, reason: 'fence_denied' };
+  }
+  return { ok: true, claimExpiresAt: fenced.claimExpiresAt ?? null };
+}
+
+/**
+ * Refresh Cat3 jobIds under the current claim from a fresh Mongo eligibility query.
+ * Applies to `cat3_confirm` and `cat3_reminder`. Empty set → cancel send.
+ *
+ * Ignores caller-supplied ID lists. Uses `queryCat3EligibleJobIdsForRecruiter`
+ * (poster-based predicate in `lib/jobs/cat3EligibleJobs.ts`, including
+ * State A absent/null validThrough and State B exact LEGACY_VALIDITY_GRACE_END).
+ *
+ * Concurrent refreshes cannot overwrite a newer claim (CAS on claimId + claimed).
+ */
+export async function refreshCat3EligibleJobIdsFromDatabase(params: {
+  dedupeKey: string;
+  claimId: string;
+  /** @deprecated Ignored — eligibility always uses server wall-clock. */
+  now?: Date;
 }): Promise<
   | { ok: true; jobIds: string[] }
-  | { ok: false; reason: 'claim_mismatch' | 'no_jobs' | 'not_reminder' | 'not_found' }
+  | {
+      ok: false;
+      reason: 'claim_mismatch' | 'no_jobs' | 'not_cat3' | 'not_found';
+    }
 > {
+  void params.now;
   const entry = await CampaignEmailLedger.findOne({ dedupeKey: params.dedupeKey });
   if (!entry) return { ok: false, reason: 'not_found' };
-  if (entry.wave !== 'cat3_reminder') return { ok: false, reason: 'not_reminder' };
+  if (entry.wave !== 'cat3_confirm' && entry.wave !== 'cat3_reminder') {
+    return { ok: false, reason: 'not_cat3' };
+  }
   if (entry.claimId !== params.claimId) return { ok: false, reason: 'claim_mismatch' };
 
-  const unique = [...new Set(params.outstandingJobIds.filter(Boolean))].sort();
-  if (unique.length === 0) {
+  // Wall-clock only for closesAt / current eligibility — never caller-supplied now.
+  const wallNow = new Date();
+  const jobIds = await queryCat3EligibleJobIdsForRecruiter({
+    recruiterId: String(entry.recruiterId),
+    now: wallNow,
+  });
+
+  if (jobIds.length === 0) {
     await CampaignEmailLedger.updateOne(
-      { dedupeKey: params.dedupeKey, claimId: params.claimId, status: 'claimed' },
-      { $set: { jobIds: [], status: 'failed', lastErrorCode: 'NO_OUTSTANDING_JOBS', claimId: null, claimExpiresAt: null } },
+      {
+        dedupeKey: params.dedupeKey,
+        claimId: params.claimId,
+        status: 'claimed',
+      },
+      {
+        $set: {
+          jobIds: [],
+          eligibilitySnapshotAt: wallNow,
+          status: 'failed',
+          lastErrorCode: 'NO_OUTSTANDING_JOBS',
+          claimId: null,
+          claimExpiresAt: null,
+        },
+      },
     );
     return { ok: false, reason: 'no_jobs' };
   }
 
   const updated = await CampaignEmailLedger.findOneAndUpdate(
-    { dedupeKey: params.dedupeKey, claimId: params.claimId, status: 'claimed' },
-    { $set: { jobIds: unique } },
+    {
+      dedupeKey: params.dedupeKey,
+      claimId: params.claimId,
+      status: 'claimed',
+    },
+    {
+      $set: {
+        jobIds,
+        eligibilitySnapshotAt: wallNow,
+      },
+    },
     { new: true },
   );
   if (!updated) return { ok: false, reason: 'claim_mismatch' };
-  return { ok: true, jobIds: unique };
+  return { ok: true, jobIds };
+}
+
+/**
+ * @deprecated Prefer {@link refreshCat3EligibleJobIdsFromDatabase}.
+ * Ignores `outstandingJobIds` — always queries Mongo under claim.
+ */
+export async function refreshReminderJobIds(params: {
+  dedupeKey: string;
+  claimId: string;
+  outstandingJobIds?: string[];
+  now?: Date;
+}): Promise<
+  | { ok: true; jobIds: string[] }
+  | {
+      ok: false;
+      reason: 'claim_mismatch' | 'no_jobs' | 'not_reminder' | 'not_found' | 'not_cat3';
+    }
+> {
+  const result = await refreshCat3EligibleJobIdsFromDatabase({
+    dedupeKey: params.dedupeKey,
+    claimId: params.claimId,
+    now: params.now,
+  });
+  if (!result.ok && result.reason === 'not_cat3') {
+    return { ok: false, reason: 'not_reminder' };
+  }
+  return result;
 }
 
 export async function markCampaignLedgerSubmitted(params: {
@@ -381,7 +642,7 @@ export async function markCampaignLedgerSubmitted(params: {
     {
       dedupeKey: params.dedupeKey,
       claimId: params.claimId,
-      status: 'claimed',
+      status: { $in: ['claimed', 'submit_fenced'] },
     },
     {
       $set: {
@@ -393,6 +654,7 @@ export async function markCampaignLedgerSubmitted(params: {
         providerMessageId: params.providerMessageId ?? null,
         claimId: null,
         claimExpiresAt: null,
+        submissionFenceAt: null,
         lastErrorCode: null,
         lastErrorMessage: null,
       },
@@ -435,18 +697,118 @@ export async function markCampaignLedgerFailed(params: {
     {
       dedupeKey: params.dedupeKey,
       claimId: params.claimId,
-      status: 'claimed',
+      status: { $in: ['claimed', 'submit_fenced'] },
     },
     {
       $set: {
         status: params.status ?? 'failed',
         claimId: null,
         claimExpiresAt: null,
+        submissionFenceAt: null,
         lastErrorCode: params.errorCode,
         lastErrorMessage: sanitizeLedgerError(params.errorMessage),
       },
     },
   );
+}
+
+/**
+ * Post-provider ambiguity: retain campaign budgetHeld; do not auto-resend.
+ */
+export async function markCampaignLedgerUncertain(params: {
+  dedupeKey: string;
+  claimId: string;
+  errorCode?: string;
+  errorMessage: string;
+  providerMessageId?: string | null;
+  now?: Date;
+}): Promise<boolean> {
+  const now = params.now ?? new Date();
+  const result = await CampaignEmailLedger.updateOne(
+    {
+      dedupeKey: params.dedupeKey,
+      claimId: params.claimId,
+      status: { $in: ['claimed', 'submit_fenced'] },
+    },
+    {
+      $set: {
+        status: 'uncertain',
+        providerSubmittedAt: now,
+        budgetHeld: true,
+        providerMessageId: params.providerMessageId ?? null,
+        claimId: null,
+        claimExpiresAt: null,
+        submissionFenceAt: null,
+        lastErrorCode: params.errorCode ?? 'QUOTA_UNCERTAIN',
+        lastErrorMessage: sanitizeLedgerError(params.errorMessage),
+      },
+    },
+  );
+  return (result.modifiedCount ?? 0) > 0;
+}
+
+/**
+ * Align ledger after account-quota webhook settlement (email.sent → committed).
+ * Prefer match by providerMessageId; fall back to stable ledger dedupeKey.
+ */
+export async function markCampaignLedgerSettledFromWebhook(params: {
+  dedupeKey?: string | null;
+  providerMessageId?: string | null;
+  now?: Date;
+}): Promise<'updated' | 'noop' | 'unmatched'> {
+  const now = params.now ?? new Date();
+  const messageId = params.providerMessageId?.trim() || null;
+  const dedupeKey = params.dedupeKey?.trim() || null;
+
+  let ledger =
+    (messageId
+      ? await CampaignEmailLedger.findOne({ providerMessageId: messageId })
+      : null) ??
+    (dedupeKey ? await CampaignEmailLedger.findOne({ dedupeKey }) : null);
+
+  if (!ledger && dedupeKey) {
+    ledger = await CampaignEmailLedger.findOne({ dedupeKey });
+  }
+  if (!ledger) return 'unmatched';
+
+  if (
+    ledger.status === 'delivered' ||
+    ledger.status === 'submitted' ||
+    ledger.status === 'sent'
+  ) {
+    if (messageId && !ledger.providerMessageId) {
+      await CampaignEmailLedger.updateOne(
+        { _id: ledger._id },
+        { $set: { providerMessageId: messageId } },
+      );
+      return 'updated';
+    }
+    return 'noop';
+  }
+
+  const updated = await CampaignEmailLedger.updateOne(
+    {
+      _id: ledger._id,
+      status: {
+        $in: ['claimed', 'uncertain', 'failed', 'budget_deferred', 'pending'],
+      },
+    },
+    {
+      $set: {
+        status: 'submitted',
+        sentAt: ledger.sentAt ?? now,
+        providerSubmittedAt: ledger.providerSubmittedAt ?? now,
+        budgetHeld: true,
+        ...(messageId ? { providerMessageId: messageId } : {}),
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        claimId: null,
+        claimExpiresAt: null,
+      },
+    },
+  );
+
+  return (updated.modifiedCount ?? 0) > 0 ? 'updated' : 'noop';
 }
 
 export async function prepareCampaignSendAttempt(params: {
@@ -472,7 +834,10 @@ export async function prepareCampaignSendAttempt(params: {
         | 'budget_exhausted'
         | 'claimed_by_other'
         | 'past_deadline'
-        | 'no_jobs';
+        | 'no_jobs'
+        | 'pilot_cap_exceeded'
+        | 'daily_limit_above_authorized_cap'
+        | 'campaign_unauthorized';
     }
 > {
   const now = params.now ?? new Date();
@@ -480,6 +845,17 @@ export async function prepareCampaignSendAttempt(params: {
     assertCampaignSendAllowed(now);
   } catch {
     return { ok: false, reason: 'past_deadline' };
+  }
+
+  // F2 optional hygiene: refuse new claims/budget after emergency stop (provider
+  // boundary still re-checks; this avoids wasted reservations).
+  if (await isCampaignGloballyStopped()) {
+    return { ok: false, reason: 'campaign_unauthorized' };
+  }
+
+  const limitResolved = resolveEffectiveCampaignDailyLimit(params.dailyLimit);
+  if (!limitResolved.ok) {
+    return { ok: false, reason: 'daily_limit_above_authorized_cap' };
   }
 
   const campaignId = params.campaignId ?? LEGACY_VALIDITY_CAMPAIGN_ID;
@@ -494,7 +870,8 @@ export async function prepareCampaignSendAttempt(params: {
     entry.status === 'submitted' ||
     entry.status === 'delivered' ||
     entry.status === 'sent' ||
-    entry.status === 'suppressed'
+    entry.status === 'suppressed' ||
+    entry.status === 'uncertain'
   ) {
     return { ok: false, reason: 'already_sent' };
   }
@@ -508,18 +885,15 @@ export async function prepareCampaignSendAttempt(params: {
     return { ok: false, reason: 'claimed_by_other' };
   }
 
-  if (params.wave === 'cat3_reminder') {
-    const refresh = await refreshReminderJobIds({
+  if (params.wave === 'cat3_confirm' || params.wave === 'cat3_reminder') {
+    const refresh = await refreshCat3EligibleJobIdsFromDatabase({
       dedupeKey: entry.dedupeKey,
       claimId: claim.claimId,
-      outstandingJobIds: params.jobIds ?? entry.jobIds ?? [],
+      now,
     });
     if (!refresh.ok) {
       if (refresh.reason === 'no_jobs') {
-        await releaseBudgetPreSubmitSafe({
-          dedupeKey: entry.dedupeKey,
-          claimId: claim.claimId,
-        });
+        // No budget reserved yet — clear claim already handled in refresh on no_jobs.
         return { ok: false, reason: 'no_jobs' };
       }
       return { ok: false, reason: 'claimed_by_other' };
@@ -531,17 +905,26 @@ export async function prepareCampaignSendAttempt(params: {
     claimId: claim.claimId,
     campaignId,
     now,
-    dailyLimit: params.dailyLimit,
+    dailyLimit: limitResolved.dailyLimit,
   });
 
   if (!budget.ok) {
+    const deferred =
+      budget.reason === 'budget_exhausted' ||
+      budget.reason === 'pilot_cap_exceeded';
     await markCampaignLedgerFailed({
       dedupeKey: entry.dedupeKey,
       claimId: claim.claimId,
       errorCode: budget.reason.toUpperCase(),
       errorMessage: `Budget reservation failed: ${budget.reason}`,
-      status: budget.reason === 'budget_exhausted' ? 'budget_deferred' : 'failed',
+      status: deferred ? 'budget_deferred' : 'failed',
     });
+    if (budget.reason === 'pilot_cap_exceeded') {
+      return { ok: false, reason: 'pilot_cap_exceeded' };
+    }
+    if (budget.reason === 'daily_limit_above_authorized_cap') {
+      return { ok: false, reason: 'daily_limit_above_authorized_cap' };
+    }
     return {
       ok: false,
       reason: budget.reason === 'budget_exhausted' ? 'budget_exhausted' : 'claimed_by_other',
@@ -571,8 +954,9 @@ export async function reserveCampaignDailyBudget(params: {
 }): Promise<{ utcDay: string; reservedCount: number } | null> {
   const campaignId = params.campaignId ?? LEGACY_VALIDITY_CAMPAIGN_ID;
   const now = params.now ?? new Date();
-  const dailyLimit =
-    params.dailyLimit ?? LEGACY_VALIDITY_CAMPAIGN_DAILY_EMAIL_BUDGET;
+  const limitResolved = resolveEffectiveCampaignDailyLimit(params.dailyLimit);
+  if (!limitResolved.ok) return null;
+  const dailyLimit = limitResolved.dailyLimit;
   const utcDay = utcDayKey(now);
   const reservedCount = await incrementDailyBudgetCounter({
     campaignId,

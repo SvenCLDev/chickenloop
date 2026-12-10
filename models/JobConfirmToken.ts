@@ -1,12 +1,25 @@
 import mongoose, { Schema, Document, Model } from 'mongoose';
 
 export const JOB_CONFIRM_TOKEN_PURPOSE = 'job_validity_confirm' as const;
-export type JobConfirmTokenPurpose = typeof JOB_CONFIRM_TOKEN_PURPOSE;
+export const JOB_CONFIRM_DIGEST_PURPOSE = 'job_validity_campaign_digest' as const;
+export type JobConfirmTokenPurpose =
+  | typeof JOB_CONFIRM_TOKEN_PURPOSE
+  | typeof JOB_CONFIRM_DIGEST_PURPOSE;
 
 export interface IJobConfirmToken extends Document {
   /** SHA-256 hex digest of the raw token. Never store the raw token. */
   tokenHash: string;
+  /**
+   * Primary / first bound job (required for schema index compatibility).
+   * Digest tokens also set `boundJobIds` to the full displayed set.
+   */
   jobId: mongoose.Types.ObjectId;
+  /**
+   * When purpose is digest: exact job ids displayed in the campaign email.
+   * Confirm must not expand beyond this set. Fresh eligibility uses Phase 1
+   * `canConfirmJob` per id at confirm time.
+   */
+  boundJobIds?: mongoose.Types.ObjectId[];
   recruiterId: mongoose.Types.ObjectId;
   purpose: JobConfirmTokenPurpose;
   expiresAt: Date;
@@ -45,6 +58,10 @@ const JobConfirmTokenSchema = new Schema(
       required: true,
       index: true,
     },
+    boundJobIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'Job' }],
+      default: undefined,
+    },
     recruiterId: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -54,14 +71,15 @@ const JobConfirmTokenSchema = new Schema(
     purpose: {
       type: String,
       required: true,
-      enum: [JOB_CONFIRM_TOKEN_PURPOSE],
+      enum: [JOB_CONFIRM_TOKEN_PURPOSE, JOB_CONFIRM_DIGEST_PURPOSE],
       default: JOB_CONFIRM_TOKEN_PURPOSE,
       index: true,
     },
     expiresAt: {
       type: Date,
       required: true,
-      index: true,
+      // TTL only — see explicit expireAfterSeconds: 0 index below.
+      // Do not also set index: true (would conflict with the TTL declaration).
     },
     usedAt: {
       type: Date,

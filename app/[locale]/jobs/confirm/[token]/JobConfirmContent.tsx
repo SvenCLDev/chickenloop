@@ -5,8 +5,19 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Navbar from '@/app/components/Navbar';
 
+type DigestJob = {
+  jobId: string;
+  jobTitle: string;
+  closesAt: string | null;
+  validThrough: string | null;
+  effectiveExpiry: string | null;
+  published: boolean;
+  canConfirm: boolean;
+};
+
 type PeekPayload = {
-  status: 'valid' | 'used' | 'closing_date_passed';
+  status: 'valid' | 'used' | 'closing_date_passed' | 'partial';
+  purpose?: 'single' | 'digest';
   jobTitle: string;
   jobId: string;
   closesAt: string | null;
@@ -17,6 +28,7 @@ type PeekPayload = {
   validityDays: number;
   canConfirm: boolean;
   message: string;
+  jobs?: DigestJob[];
 };
 
 function formatDate(value: string | null | undefined): string | null {
@@ -90,7 +102,7 @@ export default function JobConfirmContent() {
         return;
       }
       setDone(true);
-      setSuccessMessage(data.message || 'Job confirmed.');
+      setSuccessMessage(data.message || 'Jobs confirmed.');
       setInfo((prev) =>
         prev
           ? {
@@ -111,15 +123,31 @@ export default function JobConfirmContent() {
     }
   }, [token, submitting]);
 
-  const effectiveLabel = formatDate(info?.effectiveExpiry ?? null);
-  const closesAtLabel = formatDate(info?.closesAt ?? null);
+  const isDigest = info?.purpose === 'digest' || (info?.jobs?.length ?? 0) > 1;
+  const jobList = info?.jobs?.length
+    ? info.jobs
+    : info
+      ? [
+          {
+            jobId: info.jobId,
+            jobTitle: info.jobTitle,
+            closesAt: info.closesAt,
+            validThrough: info.validThrough,
+            effectiveExpiry: info.effectiveExpiry,
+            published: info.published,
+            canConfirm: info.canConfirm,
+          },
+        ]
+      : [];
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-cyan-50">
       <Navbar />
       <main className="mx-auto max-w-lg px-4 py-16">
         <div className="rounded-xl bg-white p-8 shadow-md">
-          <h1 className="text-2xl font-bold text-gray-900">Confirm job listing</h1>
+          <h1 className="text-2xl font-bold text-gray-900">
+            {isDigest ? 'Confirm job listings' : 'Confirm job listing'}
+          </h1>
 
           {loading ? (
             <p className="mt-4 text-gray-600">Checking your confirmation link…</p>
@@ -136,25 +164,22 @@ export default function JobConfirmContent() {
           ) : info ? (
             <div className="mt-4 space-y-4">
               <div>
-                <p className="text-sm text-gray-500">Job</p>
-                <p className="text-lg font-semibold text-gray-900">{info.jobTitle}</p>
+                <p className="text-sm text-gray-500">
+                  {isDigest ? 'Jobs in this confirmation' : 'Job'}
+                </p>
+                <ul className="mt-2 space-y-2">
+                  {jobList.map((job) => (
+                    <li key={job.jobId} className="text-lg font-semibold text-gray-900">
+                      {job.jobTitle}
+                      {job.effectiveExpiry ? (
+                        <span className="mt-0.5 block text-sm font-normal text-gray-600">
+                          Current expiry: {formatDate(job.effectiveExpiry)}
+                        </span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
               </div>
-
-              {effectiveLabel ? (
-                <p className="text-sm text-gray-700">
-                  Current expiry: <strong>{effectiveLabel}</strong>
-                </p>
-              ) : (
-                <p className="text-sm text-gray-700">
-                  This listing has no fixed expiry date yet (legacy listing).
-                </p>
-              )}
-
-              {closesAtLabel ? (
-                <p className="text-sm text-gray-700">
-                  Closing date: <strong>{closesAtLabel}</strong>
-                </p>
-              ) : null}
 
               <p className="text-sm text-gray-600">{info.message}</p>
 
@@ -181,8 +206,12 @@ export default function JobConfirmContent() {
               ) : (
                 <div className="space-y-3">
                   <p className="text-sm text-gray-600">
-                    Confirmation extends validity by <strong>{info.validityDays} days</strong>{' '}
-                    from now. The original posting date does not change.
+                    Confirmation extends validity by{' '}
+                    <strong>{info.validityDays} days</strong> from now for each
+                    eligible listed job. The original posting date does not change.
+                    {isDigest
+                      ? ' One action confirms every job listed above.'
+                      : ''}
                   </p>
                   {error ? (
                     <p className="text-sm text-red-700">
@@ -196,7 +225,11 @@ export default function JobConfirmContent() {
                     disabled={submitting || !info.canConfirm}
                     className="w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {submitting ? 'Confirming…' : 'Confirm Job'}
+                    {submitting
+                      ? 'Confirming…'
+                      : isDigest
+                        ? 'Confirm all listed jobs'
+                        : 'Confirm Job'}
                   </button>
                 </div>
               )}

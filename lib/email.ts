@@ -3,6 +3,7 @@
  * Must only be imported in API routes, Server Actions, Route Handlers, or backend scripts.
  * Never import from client components or any code that runs in the browser.
  */
+import crypto from 'crypto';
 import { Resend } from 'resend';
 import EmailPreferences from '@/models/EmailPreferences';
 import User from '@/models/User';
@@ -12,6 +13,32 @@ import {
   type UnsubscribePreferenceKey,
 } from './unsubscribeToken';
 import { checkEmailRateLimit, recordEmailSent } from './emailRateLimit';
+import {
+  abandonUnheldReservation,
+  buildAndValidatePreparedPayload,
+  buildPasswordResetDedupeKey,
+  claimSubmitPrepared,
+  commitQuotaReservation,
+  deriveDedupeKey,
+  ensureReservationAndPinDay,
+  markProviderAccepted,
+  markProviderInflight,
+  markProviderUncertain,
+  reclaimExpiredLease,
+  releaseQuotaReservation,
+  reserveQuotaSlot,
+  type QuotaErrorCode,
+} from './email/resendAccountQuota';
+import {
+  assertCampaignProviderSubmissionAuthorized,
+  isCampaignGloballyStopped,
+  mapGateReasonToSendCode,
+} from './email/campaignSendControls';
+import {
+  evaluateCat3CampaignApplicationUpdates,
+  isLegacyValidityCat3PreferenceEvent,
+} from './email/legacyValidityCampaignPreferences';
+import type { QuotaClass } from '@/models/ResendAccountQuotaDay';
 
 /**
  * Email categories for explicit categorization and future suppression logic
@@ -257,6 +284,67 @@ export async function canSendEmail(
 }
 
 /**
+ * Map EmailCategory enum values to quota-class category labels expected by
+ * `resolveQuotaClass` (e.g. CRITICAL_TRANSACTIONAL + password_reset → critical).
+ */
+function toQuotaCategoryLabel(category: EmailCategory): string {
+  switch (category) {
+    case EmailCategory.CRITICAL_TRANSACTIONAL:
+      return 'CRITICAL_TRANSACTIONAL';
+    case EmailCategory.IMPORTANT_TRANSACTIONAL:
+      return 'IMPORTANT_TRANSACTIONAL';
+    case EmailCategory.USER_NOTIFICATION:
+      return 'USER_NOTIFICATION';
+    case EmailCategory.SYSTEM:
+      return 'SYSTEM';
+    default: {
+      const exhaustive: never = category;
+      return exhaustive;
+    }
+  }
+}
+
+function primaryRecipientKey(to: string | string[]): string {
+  const first = Array.isArray(to) ? to[0] : to;
+  return (first ?? 'unknown').trim().toLowerCase() || 'unknown';
+}
+
+function resolveSendDedupeKey(params: {
+  dedupeKey?: string;
+  idempotencyKey?: string;
+  passwordResetJti?: string;
+  categoryLabel: string;
+  eventType: string;
+  userId?: string;
+  recipientKey: string;
+}): string {
+  const explicitDedupe = params.dedupeKey?.trim();
+  if (explicitDedupe) {
+    return explicitDedupe.slice(0, 256);
+  }
+
+  const jti = params.passwordResetJti?.trim();
+  if (jti) {
+    return buildPasswordResetDedupeKey(jti);
+  }
+
+  if (
+    params.eventType === 'password_reset' &&
+    params.idempotencyKey?.trim().startsWith('password_reset:')
+  ) {
+    return params.idempotencyKey.trim().slice(0, 256);
+  }
+
+  return deriveDedupeKey({
+    idempotencyKey: params.idempotencyKey,
+    category: params.categoryLabel,
+    eventType: params.eventType,
+    userId: params.userId,
+    recipientKey: params.recipientKey,
+  });
+}
+
+/**
  * Send a transactional email using Resend
  */
 export interface SendEmailOptions {
@@ -277,9 +365,94 @@ export interface SendEmailOptions {
   userId?: string;
   /** When set, one-click unsubscribe toggles this preference instead of the category default. */
   unsubscribePreferenceKey?: UnsubscribePreferenceKey;
+  /**
+   * Optional Resend Idempotency-Key (e.g. campaign ledger dedupeKey).
+   * Mitigates duplicate provider accepts after a crash before local success recording.
+   * Does not by itself guarantee exactly-once delivery.
+   * Also used as the quota `dedupeKey` when `dedupeKey` / `passwordResetJti` are absent.
+   */
+  idempotencyKey?: string;
+  /**
+   * Explicit account-quota / logical-send dedupe key. Takes precedence over
+   * `passwordResetJti` and `idempotencyKey`.
+   */
+  dedupeKey?: string;
+  /**
+   * Password-reset request id / JWT `jti`. When set, builds
+   * `password_reset:<jti>` via `buildPasswordResetDedupeKey`.
+   */
+  passwordResetJti?: string;
+  /**
+   * Explicit account-quota class override. Campaign sends must pass
+   * `explicitQuotaClass: 'campaign'` (with a stable ledger `dedupeKey`).
+   */
+  explicitQuotaClass?: QuotaClass;
+  /**
+   * When true (campaign sends), re-check the absolute campaign deadline with
+   * wall-clock `new Date()` immediately before the irreversible provider
+   * boundary. Ignores any earlier preparation timestamp.
+   */
+  enforceCampaignDeadlineAtProviderBoundary?: boolean;
 }
 
-export async function sendEmail(options: SendEmailOptions): Promise<{ success: boolean; messageId?: string; error?: string }> {
+/**
+ * Explicit delivery outcome. Campaign ledger accounting must use this (or
+ * `isProviderAcceptedSendResult`) — never infer provider submission from
+ * `success` alone. Preference suppress retains `success: true` for legacy
+ * callers but sets `outcome: 'suppressed'`.
+ */
+export type SendEmailOutcome =
+  | 'submitted'
+  | 'suppressed'
+  | 'failed'
+  | 'uncertain';
+
+export type SendEmailResultCode =
+  | QuotaErrorCode
+  | 'EMAIL_SUPPRESSED'
+  | 'PREFERENCE_LOOKUP_FAILED';
+
+export interface SendEmailResult {
+  success: boolean;
+  messageId?: string;
+  error?: string;
+  /** Present on quota / suppress outcomes (additive; existing callers may ignore). */
+  code?: SendEmailResultCode;
+  /** Explicit outcome — preferred over `success` for campaign finalisation. */
+  outcome?: SendEmailOutcome;
+}
+
+/**
+ * True only when Resend (or an idempotent prior accept) confirmed submission.
+ * Preference suppress (`outcome: 'suppressed'`) is never treated as accepted
+ * even when `success` remains true for legacy callers.
+ */
+export function isProviderAcceptedSendResult(result: SendEmailResult): boolean {
+  if (result.outcome === 'suppressed') return false;
+  if (result.outcome === 'failed' || result.outcome === 'uncertain') return false;
+  if (result.code === 'EMAIL_SUPPRESSED') return false;
+  if (result.outcome === 'submitted') return true;
+  // Legacy results without `outcome`: require success + provider message id.
+  return Boolean(result.success && result.messageId);
+}
+
+type ResendEmailPayload = {
+  from: string;
+  to: string[];
+  subject: string;
+  html?: string;
+  text?: string;
+  replyTo?: string;
+  cc?: string[];
+  bcc?: string[];
+  tags?: Array<{ name: string; value: string }>;
+};
+
+export async function sendEmail(options: SendEmailOptions): Promise<SendEmailResult> {
+  let reservationId: string | null = null;
+  let claimOwnerId: string | null = null;
+  let providerBoundaryCrossed = false;
+
   try {
     const {
       category,
@@ -295,20 +468,59 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
       bcc,
       tags,
       unsubscribePreferenceKey,
+      idempotencyKey,
+      dedupeKey: explicitDedupeKey,
+      passwordResetJti,
+      explicitQuotaClass,
+      enforceCampaignDeadlineAtProviderBoundary,
     } = options;
 
-    // Check if email should be sent (central enforcement gate)
+    // 1–2. Suppress gate before any reservation/hold/settlement
+    //
+    // F3: Cat3 campaign events remain CRITICAL_TRANSACTIONAL (canSendEmail always
+    // allows CRITICAL), but must still respect applicationUpdates. Enforce here
+    // before quota — campaign-specific; unrelated CRITICAL mail unchanged.
+    if (isLegacyValidityCat3PreferenceEvent(eventType)) {
+      const cat3Pref = await evaluateCat3CampaignApplicationUpdates(userId);
+      if (cat3Pref.status === 'suppress') {
+        const recipients = Array.isArray(to) ? to.join(', ') : to;
+        console.log(
+          `[Email Suppressed] category=${category}, eventType=${eventType}, userId=${userId || 'anonymous'}, to=${recipients}, reason=${cat3Pref.reason}`,
+        );
+        return {
+          success: true,
+          messageId: undefined,
+          outcome: 'suppressed',
+          code: 'EMAIL_SUPPRESSED',
+          error: cat3Pref.reason,
+        };
+      }
+      if (cat3Pref.status === 'fail_closed') {
+        return {
+          success: false,
+          messageId: undefined,
+          outcome: 'failed',
+          code: 'PREFERENCE_LOOKUP_FAILED',
+          error: cat3Pref.reason,
+        };
+      }
+    }
+
     const { canSend, reason } = await canSendEmail(userId, category, eventType);
     if (!canSend) {
       const recipients = Array.isArray(to) ? to.join(', ') : to;
       console.log(`[Email Suppressed] category=${category}, eventType=${eventType}, userId=${userId || 'anonymous'}, to=${recipients}, reason=${reason || 'unknown'}`);
       return {
-        success: true, // Return success to avoid breaking callers
+        // Legacy callers treat suppress as non-throwing "ok"; campaign must use `outcome`.
+        success: true,
         messageId: undefined,
+        outcome: 'suppressed',
+        code: 'EMAIL_SUPPRESSED',
+        error: reason || 'Email suppressed by recipient preferences',
       };
     }
 
-    // Check rate limits (soft limit - logs but doesn't block)
+    // Soft rate-limit check (metrics/warning only — does not block)
     const rateLimitCheck = checkEmailRateLimit(userId, category, eventType);
     if (rateLimitCheck.reason) {
       const recipients = Array.isArray(to) ? to.join(', ') : to;
@@ -316,31 +528,223 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
         `[Email Rate Limit Warning] category=${category}, eventType=${eventType}, userId=${userId || 'anonymous'}, to=${recipients}, ` +
         `reason=${rateLimitCheck.reason}, counts=${JSON.stringify(rateLimitCheck.counts || {})}`
       );
-      // Continue to send (soft limit)
     }
 
-    // Record email sent (increment counters)
-    recordEmailSent(userId, category, eventType);
-
-    // Log email send with categorization
-    const recipients = Array.isArray(to) ? to.join(', ') : to;
-    console.log(`[Email Sent] category=${category}, eventType=${eventType}, userId=${userId || 'anonymous'}, to=${recipients}`);
+    if (!html && !text) {
+      return {
+        success: false,
+        error: 'Either html or text content is required.',
+        outcome: 'failed',
+      };
+    }
 
     const client = getResendClient();
     if (!client) {
       return {
         success: false,
         error: 'Email service is not configured. Please set RESEND_API_KEY in your environment variables.',
+        outcome: 'failed',
       };
     }
 
-    // Ensure we have either html or text content
-    if (!html && !text) {
+    const recipients = Array.isArray(to) ? to.join(', ') : to;
+    const quotaCategoryLabel =
+      explicitQuotaClass === 'campaign'
+        ? 'CAMPAIGN'
+        : toQuotaCategoryLabel(category);
+    const recipientKey = primaryRecipientKey(to);
+    const ownerId = crypto.randomUUID();
+    claimOwnerId = ownerId;
+
+    let dedupeKey: string;
+    try {
+      dedupeKey = resolveSendDedupeKey({
+        dedupeKey: explicitDedupeKey,
+        idempotencyKey,
+        passwordResetJti,
+        categoryLabel: quotaCategoryLabel,
+        eventType,
+        userId,
+        recipientKey,
+      });
+    } catch (dedupeError: unknown) {
+      const message =
+        dedupeError instanceof Error ? dedupeError.message : 'Invalid dedupe key';
       return {
         success: false,
-        error: 'Either html or text content is required.',
+        error: message,
+        code: 'QUOTA_RESERVE_FAILED',
+        outcome: 'failed',
       };
     }
+
+    // 3–5. DB + pin day + reserve (fail closed)
+    let reservation;
+    try {
+      await connectDB();
+      reservation = await ensureReservationAndPinDay({
+        dedupeKey,
+        category: quotaCategoryLabel,
+        eventType,
+        userId: userId ?? null,
+        recipientFingerprint: recipientKey,
+        explicitQuotaClass,
+      });
+      reservationId = reservation.reservationId;
+
+      const hold = await reserveQuotaSlot({
+        reservationId: reservation.reservationId,
+        ownerId,
+      });
+      reservation = hold.reservation;
+      reservationId = reservation.reservationId;
+
+      if (!hold.ok) {
+        if (
+          hold.code === 'QUOTA_EXHAUSTED' &&
+          (reservation.status === 'capacity_denied' ||
+            reservation.status === 'intent' ||
+            reservation.status === 'hold_pending')
+        ) {
+          // Leave capacity_denied for retry; G1-abandon only when never held and terminalising.
+          // No holding expected on exhaustion without adopt path.
+        } else if (
+          reservation.status === 'intent' ||
+          reservation.status === 'hold_pending' ||
+          reservation.status === 'capacity_denied'
+        ) {
+          await abandonUnheldReservation({
+            reservationId: reservation.reservationId,
+          });
+        }
+
+        console.warn(
+          `[Email Quota] reserve failed code=${hold.code ?? 'unknown'} status=${reservation.status} dedupeKey=${dedupeKey}`
+        );
+        return {
+          success: false,
+          error: hold.error || 'Account email quota reservation failed',
+          code: hold.code ?? 'QUOTA_RESERVE_FAILED',
+          outcome: 'failed',
+        };
+      }
+
+      // Idempotent short-circuits for already-terminal / post-provider rows
+      if (reservation.status === 'committed') {
+        return {
+          success: true,
+          messageId: reservation.providerMessageId ?? undefined,
+          outcome: 'submitted',
+        };
+      }
+      if (reservation.status === 'provider_accepted') {
+        const settled = await commitQuotaReservation({
+          reservationId: reservation.reservationId,
+          providerMessageId: reservation.providerMessageId,
+        });
+        return {
+          success: true,
+          messageId:
+            settled.reservation?.providerMessageId ??
+            reservation.providerMessageId ??
+            undefined,
+          outcome: 'submitted',
+        };
+      }
+      if (
+        reservation.status === 'provider_inflight' ||
+        reservation.status === 'uncertain'
+      ) {
+        return {
+          success: false,
+          error:
+            'Email send is uncertain after a previous provider attempt; quota retained pending reconciliation',
+          code: 'QUOTA_UNCERTAIN',
+          outcome: 'uncertain',
+        };
+      }
+    } catch (quotaDbError: unknown) {
+      const message =
+        quotaDbError instanceof Error
+          ? quotaDbError.message
+          : 'Quota database unavailable';
+      console.error('[Email Quota] DB unavailable:', message);
+      return {
+        success: false,
+        error: message,
+        code: 'QUOTA_DB_UNAVAILABLE',
+        outcome: 'failed',
+      };
+    }
+
+    // 6. Claim submit_prepared (reclaim expired account_reserved / prep leases if needed)
+    if (
+      reservation.status === 'account_reserved' &&
+      reservation.claimOwnerId !== ownerId &&
+      reservation.claimExpiresAt &&
+      reservation.claimExpiresAt.getTime() <= Date.now()
+    ) {
+      const tookAccount = await reclaimExpiredLease({
+        reservationId: reservation.reservationId,
+        targetStatus: 'account_reserved',
+        newOwnerId: ownerId,
+      });
+      if (tookAccount) {
+        reservation = tookAccount;
+      }
+    }
+
+    let prepared = await claimSubmitPrepared({
+      reservationId: reservation.reservationId,
+      ownerId,
+    });
+
+    if (
+      !prepared &&
+      reservation.status === 'submit_prepared' &&
+      reservation.claimExpiresAt &&
+      reservation.claimExpiresAt.getTime() <= Date.now()
+    ) {
+      const reclaimed = await reclaimExpiredLease({
+        reservationId: reservation.reservationId,
+        targetStatus: 'submit_prepared',
+        newOwnerId: ownerId,
+      });
+      if (reclaimed) {
+        prepared = reclaimed;
+      }
+    }
+
+    if (!prepared && reservation.status === 'submit_prepared') {
+      // Already prepared under a live foreign claim — do not fight the owner
+      if (reservation.claimOwnerId === ownerId) {
+        prepared = reservation;
+      }
+    }
+
+    if (!prepared) {
+      // Only release if we still own a pre-provider claim — never release a foreign owner.
+      if (
+        reservationId &&
+        !providerBoundaryCrossed &&
+        claimOwnerId &&
+        reservation.claimOwnerId === claimOwnerId
+      ) {
+        await releaseQuotaReservation({
+          reservationId,
+          ownerId: claimOwnerId,
+        });
+      }
+      return {
+        success: false,
+        error: 'Failed to claim submit_prepared for quota reservation',
+        code: 'QUOTA_RESERVE_FAILED',
+        outcome: 'failed',
+      };
+    }
+
+    reservation = prepared;
+    reservationId = reservation.reservationId;
 
     // Generate unsubscribe footer for non-critical emails
     const unsubscribeFooter = await generateUnsubscribeFooter(
@@ -349,11 +753,10 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
       undefined,
       unsubscribePreferenceKey
     );
-    
-    // Append unsubscribe footer to content
+
     let finalHtml = html;
     let finalText = text;
-    
+
     if (unsubscribeFooter) {
       if (finalHtml) {
         finalHtml = finalHtml + unsubscribeFooter.html;
@@ -363,71 +766,340 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
       }
     }
 
-    // Build email payload - Resend requires at least one of html or text
-    const emailPayload: {
-      from: string;
-      to: string[];
-      subject: string;
-      html?: string;
-      text?: string;
-      replyTo?: string;
-      cc?: string[];
-      bcc?: string[];
-      tags?: Array<{ name: string; value: string }>;
-    } = {
-      from: formatFromAddress(from || getFromEmail()),
-      to: Array.isArray(to) ? to : [to],
-      subject,
-    };
+    const toList = Array.isArray(to) ? to : [to];
 
-    // Add html or text (at least one is required)
-    if (finalHtml) {
-      emailPayload.html = finalHtml;
-    }
-    if (finalText) {
-      emailPayload.text = finalText;
-    }
+    // 7. Build + validate the COMPLETE final payload while still submit_prepared.
+    // Do not mutate after markProviderInflight succeeds.
+    const validated = buildAndValidatePreparedPayload({
+      reservationId: reservation.reservationId,
+      dedupeKey: reservation.dedupeKey,
+      basePayload: {
+        from: formatFromAddress(from || getFromEmail()),
+        to: toList,
+        subject,
+        ...(finalHtml ? { html: finalHtml } : {}),
+        ...(finalText ? { text: finalText } : {}),
+        ...(replyTo
+          ? { replyTo: Array.isArray(replyTo) ? replyTo : [replyTo] }
+          : {}),
+        ...(cc ? { cc: Array.isArray(cc) ? cc : [cc] } : {}),
+        ...(bcc ? { bcc: Array.isArray(bcc) ? bcc : [bcc] } : {}),
+      },
+      callerTags: tags ?? null,
+    });
 
-    // Add optional fields
-    if (replyTo) {
-      emailPayload.replyTo = replyTo;
-    }
-
-    if (cc) {
-      emailPayload.cc = Array.isArray(cc) ? cc : [cc];
-    }
-
-    if (bcc) {
-      emailPayload.bcc = Array.isArray(bcc) ? bcc : [bcc];
-    }
-
-    if (tags) {
-      emailPayload.tags = tags;
-    }
-
-    // Send email with type assertion for compatibility
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const result = await client.emails.send(emailPayload as any);
-
-    if (result.error) {
-      const errMsg = result.error?.message ?? 'Unknown error';
-      console.error('Resend API error:', errMsg);
+    if (!validated.valid) {
+      if (reservationId && claimOwnerId) {
+        await releaseQuotaReservation({
+          reservationId,
+          ownerId: claimOwnerId,
+        });
+      }
       return {
         success: false,
-        error: result.error.message || 'Failed to send email',
+        error: validated.error || 'Invalid email payload for provider submission',
+        code: 'QUOTA_RESERVE_FAILED',
+        outcome: 'failed',
       };
     }
 
+    const emailPayload: ResendEmailPayload = {
+      from: validated.payload.from,
+      to: Array.isArray(validated.payload.to)
+        ? validated.payload.to
+        : [validated.payload.to],
+      subject: validated.payload.subject,
+      tags: validated.payload.tags,
+    };
+    if (validated.payload.html) {
+      emailPayload.html = validated.payload.html;
+    }
+    if (validated.payload.text) {
+      emailPayload.text = validated.payload.text;
+    }
+    if (validated.payload.replyTo) {
+      emailPayload.replyTo = Array.isArray(validated.payload.replyTo)
+        ? validated.payload.replyTo[0]
+        : validated.payload.replyTo;
+    }
+    if (validated.payload.cc) {
+      emailPayload.cc = Array.isArray(validated.payload.cc)
+        ? validated.payload.cc
+        : [validated.payload.cc];
+    }
+    if (validated.payload.bcc) {
+      emailPayload.bcc = Array.isArray(validated.payload.bcc)
+        ? validated.payload.bcc
+        : [validated.payload.bcc];
+    }
+
+    // Always use reservation dedupeKey as Resend Idempotency-Key (HTTP option, not headers)
+    const requestOptions = {
+      idempotencyKey: reservation.idempotencyKey.slice(0, 256),
+    };
+
+    // Campaign deadline is enforced inside markProviderInflight via Mongo $$NOW
+    // (not a pre-await app check alone — that races the DB round-trip).
+    let campaignMustBeBefore: Date | undefined;
+    if (
+      enforceCampaignDeadlineAtProviderBoundary ||
+      explicitQuotaClass === 'campaign'
+    ) {
+      const { LEGACY_VALIDITY_CAMPAIGN_TOKEN_EXPIRES_AT } = await import(
+        './jobs/legacyValidityCampaign'
+      );
+      campaignMustBeBefore = LEGACY_VALIDITY_CAMPAIGN_TOKEN_EXPIRES_AT;
+    }
+
+    // Final server-side campaign authorization (env gates + stop). Never trust
+    // caller-supplied booleans; re-check immediately before provider boundary.
+    if (explicitQuotaClass === 'campaign') {
+      const gate = await assertCampaignProviderSubmissionAuthorized({
+        eventType,
+      });
+      if (!gate.ok) {
+        if (
+          reservationId &&
+          claimOwnerId &&
+          !providerBoundaryCrossed &&
+          reservation.providerCallStartedAt == null &&
+          reservation.claimOwnerId === claimOwnerId
+        ) {
+          await releaseQuotaReservation({
+            reservationId,
+            ownerId: claimOwnerId,
+          });
+        }
+        return {
+          success: false,
+          error: gate.error,
+          code: mapGateReasonToSendCode(gate.reason),
+          outcome: 'failed',
+        };
+      }
+    }
+
+    // 9. Irreversible provider boundary CAS — then dispatch the frozen payload.
+    const inflightResult = await markProviderInflight({
+      reservationId: reservation.reservationId,
+      ownerId,
+      ...(campaignMustBeBefore
+        ? { campaignMustBeBefore }
+        : {}),
+    });
+
+    if (!inflightResult.ok) {
+      if (inflightResult.reason === 'campaign_past_deadline') {
+        if (
+          reservationId &&
+          claimOwnerId &&
+          !providerBoundaryCrossed &&
+          inflightResult.reservation?.providerCallStartedAt == null &&
+          inflightResult.reservation?.claimOwnerId === claimOwnerId
+        ) {
+          await releaseQuotaReservation({
+            reservationId,
+            ownerId: claimOwnerId,
+          });
+        }
+        return {
+          success: false,
+          error: `Campaign send refused: now is at or after absolute deadline ${
+            campaignMustBeBefore?.toISOString() ?? 'unknown'
+          }`,
+          code: 'CAMPAIGN_PAST_DEADLINE',
+          outcome: 'failed',
+        };
+      }
+
+      // CAS lost (ownership/status) — only release if we still own a pre-provider row.
+      if (
+        reservationId &&
+        claimOwnerId &&
+        !providerBoundaryCrossed &&
+        inflightResult.reservation?.providerCallStartedAt == null &&
+        inflightResult.reservation?.claimOwnerId === claimOwnerId
+      ) {
+        await releaseQuotaReservation({
+          reservationId,
+          ownerId: claimOwnerId,
+        });
+      }
+      return {
+        success: false,
+        error: 'Failed to claim provider_inflight before Resend call',
+        code: 'QUOTA_RESERVE_FAILED',
+        outcome: 'failed',
+      };
+    }
+
+    providerBoundaryCrossed = true;
+    reservation = inflightResult.reservation;
+
+    // F2: Final stop re-check after provider_inflight, immediately before Resend.
+    // Account-quota fence: providerCallStartedAt is set — releaseQuotaReservation is
+    // forbidden. Mark uncertain (no automatic retry). Resend was not called, so this
+    // is a local definite non-submit, but quota state must remain non-releasable.
+    // Unavoidable residual race: stop flipped after this check but before/during the
+    // HTTP round-trip cannot cancel an in-flight Resend request.
+    if (explicitQuotaClass === 'campaign') {
+      const stoppedAfterInflight = await isCampaignGloballyStopped();
+      if (stoppedAfterInflight) {
+        const notes =
+          'Campaign emergency stop observed after provider_inflight; Resend not called';
+        console.warn(
+          `[Email Campaign Stop] ${notes} reservationId=${reservation.reservationId}`,
+        );
+        await markProviderUncertain({
+          reservationId: reservation.reservationId,
+          ownerId,
+          notes,
+          errorCode: 'QUOTA_UNCERTAIN',
+        });
+        return {
+          success: false,
+          error: notes,
+          // CAMPAIGN_STOPPED: campaign ledger may release pre-submit budget (no Resend).
+          // Account quota stays uncertain (cannot release after providerCallStartedAt).
+          code: 'CAMPAIGN_STOPPED',
+          outcome: 'failed',
+        };
+      }
+    }
+
+    console.log(
+      `[Email Sent] category=${category}, eventType=${eventType}, userId=${userId || 'anonymous'}, to=${recipients}, reservationId=${reservation.reservationId}`
+    );
+
+    // 10. Call Resend immediately with the already-validated, immutable payload
+    let result: {
+      data: { id: string } | null;
+      error: { message?: string } | null;
+    };
+    try {
+      const sendResult: unknown = await client.emails.send(
+        emailPayload as Parameters<Resend['emails']['send']>[0],
+        requestOptions
+      );
+      if (
+        typeof sendResult !== 'object' ||
+        sendResult === null ||
+        !('data' in sendResult)
+      ) {
+        throw new Error('Unexpected Resend send response shape');
+      }
+      const typedResult = sendResult as {
+        data: { id: string } | null;
+        error: { message?: string } | null;
+      };
+      result = typedResult;
+    } catch (sendError: unknown) {
+      const errorMessage =
+        sendError instanceof Error ? sendError.message : 'Unknown Resend error';
+      console.error('Error sending email after provider_inflight:', errorMessage);
+      await markProviderUncertain({
+        reservationId: reservation.reservationId,
+        ownerId,
+        notes: `Provider call ambiguous/failed: ${errorMessage}`,
+        errorCode: 'QUOTA_UNCERTAIN',
+      });
+      return {
+        success: false,
+        error: errorMessage,
+        code: 'QUOTA_UNCERTAIN',
+        outcome: 'uncertain',
+      };
+    }
+
+    if (result.error) {
+      const errMsg = result.error.message ?? 'Failed to send email';
+      console.error('Resend API error after provider_inflight:', errMsg);
+      await markProviderUncertain({
+        reservationId: reservation.reservationId,
+        ownerId,
+        notes: `Resend API error after provider_inflight: ${errMsg}`,
+        errorCode: 'QUOTA_UNCERTAIN',
+      });
+      return {
+        success: false,
+        error: errMsg,
+        code: 'QUOTA_UNCERTAIN',
+        outcome: 'uncertain',
+      };
+    }
+
+    const messageId = result.data?.id;
+    if (!messageId) {
+      await markProviderUncertain({
+        reservationId: reservation.reservationId,
+        ownerId,
+        notes: 'Resend returned success without email id',
+        errorCode: 'QUOTA_UNCERTAIN',
+      });
+      return {
+        success: false,
+        error: 'Resend returned no message id',
+        code: 'QUOTA_UNCERTAIN',
+        outcome: 'uncertain',
+      };
+    }
+
+    // 11. Clear success → provider_accepted → committed
+    const accepted = await markProviderAccepted({
+      reservationId: reservation.reservationId,
+      ownerId,
+      providerMessageId: messageId,
+    });
+    if (!accepted.ok) {
+      console.error(
+        `[Email Quota] Provider accepted locally but commit settle failed reservationId=${reservation.reservationId} reconcileNeeded=${accepted.reconcileNeeded ?? false}`
+      );
+    }
+
+    recordEmailSent(userId, category, eventType);
+
     return {
       success: true,
-      messageId: result.data?.id,
+      messageId,
+      outcome: 'submitted',
     };
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     console.error('Error sending email:', errorMessage);
+
+    if (reservationId && claimOwnerId) {
+      try {
+        if (providerBoundaryCrossed) {
+          await markProviderUncertain({
+            reservationId,
+            ownerId: claimOwnerId,
+            notes: `Unhandled error after provider_inflight: ${errorMessage}`,
+            errorCode: 'QUOTA_UNCERTAIN',
+          });
+          return {
+            success: false,
+            error: errorMessage,
+            code: 'QUOTA_UNCERTAIN',
+            outcome: 'uncertain',
+          };
+        }
+
+        await releaseQuotaReservation({
+          reservationId,
+          ownerId: claimOwnerId,
+        });
+      } catch (cleanupError: unknown) {
+        console.error(
+          '[Email Quota] Cleanup after sendEmail failure failed:',
+          cleanupError instanceof Error ? cleanupError.message : cleanupError
+        );
+      }
+    }
+
     return {
       success: false,
       error: errorMessage,
+      outcome: 'failed',
     };
   }
 }
@@ -478,12 +1150,15 @@ export async function sendEmailAsync(options: SendEmailOptions): Promise<void> {
       || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000');
     const internalEndpoint = `${baseUrl}/api/internal/send-email`;
 
+    const { buildInternalAuthHeaders } = await import('./internalApiAuth');
+
+    // Never forward explicitQuotaClass over HTTP — classification stays server-side.
+    const { explicitQuotaClass: _omitQuotaClass, ...safeOptions } = options;
+
     const response = await fetch(internalEndpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(options),
+      headers: buildInternalAuthHeaders(),
+      body: JSON.stringify(safeOptions),
     });
 
     const recipients = Array.isArray(options.to) ? options.to.join(', ') : options.to;

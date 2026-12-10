@@ -147,7 +147,9 @@ export type CampaignReportSkeleton = {
 
 /**
  * Preference categories for campaign waves (does not change the global preference system).
- * - Cat3 confirm/reminder: critical_transactional — action required on the recruiter's own listings.
+ * - Cat3 confirm/reminder: critical_transactional category label (unchanged).
+ *   F3 still enforces recruiter `applicationUpdates` via a campaign-specific check
+ *   in the Cat3 send path — not by reclassifying CRITICAL globally.
  * - Cat2 announcement: important_transactional — informational; respects applicationUpdates.
  */
 export function getLegacyValidityCampaignEmailCategory(
